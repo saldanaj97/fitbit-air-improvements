@@ -1,0 +1,48 @@
+# fitbit-air-improvements
+
+An exploratory project to find out whether a native iOS app can read data from a Fitbit Air directly over Bluetooth Low Energy (BLE) and write it to Apple Health (HealthKit), without waiting on the Google Health app's sync.
+
+## Status
+
+Exploratory and pre-code. Nothing is implemented yet, and there is no commitment to build a full replacement app.
+
+## Goals
+
+- Find out whether direct BLE communication with a Fitbit Air is feasible from iOS.
+- Retrieve and validate live sensor readings, then look at historical data.
+- Prototype writing that data to Apple Health.
+- Learn BLE, protocol reverse engineering, binary data analysis and native iOS development along the way.
+
+## Approach
+
+1. Survey existing Fitbit Air BLE research and open-source implementations.
+2. Establish direct communication with the device and study the protocol, live readings first, then historical data.
+3. Prototype a Swift app using Core Bluetooth and HealthKit.
+4. Evaluate background sync, timestamp handling and duplicate prevention.
+
+## Milestones
+
+- [ ] 1. Retrieve and validate one live sensor reading directly from the wearable
+- [ ] 2. Document the device's GATT services and the observed protocol
+- [ ] 3. Access historical data
+- [ ] 4. Write readings to HealthKit
+- [ ] 5. Evaluate background sync, timestamps and duplicate prevention
+
+## Open questions
+
+- Can historical data be accessed directly?
+- How do authentication and pairing work?
+- Can this coexist with the official companion app?
+- Can iOS background sync be made reliable?
+
+## Planned stack
+
+Swift, Core Bluetooth and HealthKit, targeting iOS.
+
+## Disclaimer
+
+This is an independent hobby and research project. It is not affiliated with or endorsed by Google or Fitbit. All trademarks belong to their respective owners. It is intended for interoperability with the author's own device. Use at your own risk.
+
+## License
+
+[MIT](LICENSE)

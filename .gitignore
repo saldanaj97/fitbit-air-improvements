@@ -1,0 +1,20 @@
+# macOS
+.DS_Store
+
+# Xcode / Swift
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.build/
+.swiftpm/
+build/
+*.ipa
+*.dSYM*
+
+# Secrets
+.env*
+
+# Raw BLE captures may contain device identifiers
+captures/
+*.pcap*
+*.btsnoop
