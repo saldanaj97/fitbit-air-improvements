@@ -4,19 +4,206 @@ Redact device serials, MAC addresses and personal health data before adding anyt
 
 ## Prior art / existing research
 
-_To fill._
+### Fitbit Air-specific (all dated Oct-Dec 2026)
+
+- **fitbit_air (Flutter/Kotlin, Android only; MIT plus Apache-2.0 native parts).** It has the most detailed public research log on the Air.
+  - Path: Android BLE, then Gattlink, then a DTLS bootstrap session, then CoAP `/settings`.
+  - Features: haptics, Find-my-Air by RSSI, standard HR, device info, battery, and wrist-presence events.
+  - Verified only on one Pixel 7 Pro with Air firmware 67.20001.253.2.
+  - iOS is "not implemented".
+  - Sources: https://github.com/ThoreKoritzius/fitbit-air (created 2026-10-14), https://pub.dev/packages/fitbit_air, and its research log https://github.com/ThoreKoritzius/fitbit-air/blob/main/doc/research.md. The Air Relay Play Store app is built on it.
+  - Confidence: high for what it reports (hardware-tested, dated trials), but single-device and single-firmware.
+- **AirBuzz (iOS, SwiftUI + CoreBluetooth + vendored Golden Gate C core).**
+  - Makes the Air buzz for iPhone notifications through an iOS 27 Shortcuts automation that calls an App Intent.
+  - Uses the public BOOTSTRAP identity and the same `/settings` trick as fitbit_air.
+  - States that Google Health keeps working alongside it.
+  - Source: https://github.com/octavi42/airbuzz-app (created 2026-11-22).
+  - Confidence: medium. It is working code, but its coexistence claim comes from the README and is not measured.
+- **Pebble (iOS, native, offline; MIT).** It is the closest prior art to this project.
+  - Embeds Golden Gate and Mbed TLS.
+  - Uses the paired-device keys, which its author recovered with a scoped mitmproxy capture of the official iOS app's own account traffic.
+  - With those keys it reads `/alarms`, `/settings`, `/liveactivity` (steps, HR snapshot) and `/device/info` (battery), and writes alarms and haptic settings.
+  - It decrypted a full official-app session offline and lists the routes it saw.
+  - It imports from HealthKit read-only. It does not write Air data to Apple Health.
+  - Sources: https://github.com/medpar/pebble (created 2026-10-14), https://github.com/medpar/pebble/blob/main/docs/PROTOCOL.md, https://github.com/medpar/pebble/blob/main/docs/RESEARCH.md
+  - Confidence: medium-high. The author reports cryptographic verification of a captured session, on one device.
+- **jotx19/fitbit-air-ble-protocol: capture write-up using only an iPhone.**
+  - Method: Apple's Bluetooth logging profile plus a sysdiagnose `.pklg` file, analysed with tshark.
+  - Identifies the stack as IPv4/UDP on port 5684, then DTLS 1.2, then CoAP.
+  - The band is the DTLS client. The suite chosen is TLS_PSK_WITH_AES_128_CCM.
+  - Source: https://github.com/jotx19/fitbit-air-ble-protocol (2026-10-26).
+  - Confidence: high for the packet-level facts. Its conclusions about keys are contradicted elsewhere (see Protocol observations).
+- **fitbit-air-notification-bridge (Android).**
+  - Turns notifications into haptic patterns over the BOOTSTRAP DTLS session, built on Golden Gate.
+  - Pebble credits it as the source of the "change intensity to make it buzz" idea.
+  - Source: https://github.com/paceaitian/fitbit-air-notification-bridge (created 2026-08-11).
+- **Cuff (Android, MIT).** Call and notification buzzes plus a health dashboard. It uses short Bluetooth sessions with a 15 s gap so Google Health can still sync. Source: https://github.com/srineere/cuff
+- **AyushSagar16/fitbit-air.** Reads live HR over standard 0x180D and gets steps and history from the official Google Health API, not BLE. Source: https://github.com/AyushSagar16/fitbit-air
+- **Press coverage:**
+  - 9to5Google, 2026-11-23, on Air Relay and Cuff: https://9to5google.com/?p=739474
+  - Gadgets & Wearables, 2026-11-24, on Air Relay, Cuff and AirBuzz: https://gadgetsandwearables.com/?p=18603353
+- **Ecosystem pattern.** Many other "Fitbit Air" repos (dashboards, readiness apps, MCP coaches) use the cloud Google Health API rather than BLE, found via a `gh search repos "fitbit air"` run on 2026-12-05.
+
+### The underlying stack (Google/Fitbit, not Air-specific)
+
+- **Golden Gate.** Fitbit and Google's open-source framework, Apache-2.0, for running IP, UDP, DTLS and CoAP over BLE GATT. It has a C core with Swift and Kotlin bindings. The repository is archived (last push 2024-04-17). All the Air projects above vendor a pinned commit (b8a6f25). Source: https://github.com/Google-Health-API/golden-gate
+  - Golden Gate's security doc says the phone (hub) is the DTLS server and the node is the DTLS client, and that PSK management is deployment-specific: https://github.com/Google-Health-API/golden-gate/blob/b8a6f2552e12aaf92c1549dc88a41c9b7e73f1aa/docs/src/architecture/security.md (cited via Pebble's research log; not opened directly).
+  - The reference source is not the Air's firmware.
+
+### Official, non-BLE alternative
+
+- **Google Health API.** Google calls it the successor to the Fitbit Web API. It uses Google OAuth 2.0 with Restricted scopes, which require a privacy and security review. It offers heart-rate, HRV and other data types: https://developers.google.com/health/about and https://developers.google.com/health/migration
+- Sources disagree on when the legacy Fitbit Web API shuts down (September 2026 vs 2026-11-02); check before relying on it.
+- This is the only documented, sanctioned path to Air history today, but it is cloud-based, not direct BLE.
+
+### Other Fitbit devices (NOT the Fitbit Air: older, pre-Golden-Gate protocol)
+
+- **Gadgetbridge.** No Fitbit vendor appears on its gadgets page (read 2026-12-05): https://gadgetbridge.org/gadgets/
+  - Its Codeberg tracker has open, unfulfilled requests: "Support for fitbit devices" #504 (2017), Charge 2 #1802, Versa #1845, Flex 2 #4128, Inspire 2 HR #5204 and Inspire 3 #6779. None is for the Air. Source: https://codeberg.org/Freeyourgadget/Gadgetbridge/issues?q=fitbit
+  - Its generic support shows live HR from any device with the standard heart rate service: https://gadgetbridge.org/gadgets/generic-support/
+  - So the Air would work in Gadgetbridge only as a generic HR sensor while sharing is on. That is an inference from the generic-support page; it has not been tested.
+- **galileo.** A Python sync utility, LGPLv3+, for old BLE trackers (One, Zip, Flex, Force, Charge, Charge HR). It relays the tracker's sync data to Fitbit's web service. https://github.com/benallard/galileo (last push 2023)
+- **libfitbit.** For the ANT-era Fitbit Ultra; archived. https://github.com/openyou/libfitbit
+- **fitbit-fatbat.** Documents the old MEGA_DUMP packet. https://github.com/mrquincle/fitbit-fatbat (2014)
+- **seemoo-lab fitness-app (TU Darmstadt).** An Android app that authenticates the way the official app did, gets per-device credentials from the Fitbit server, and decrypts "activity dumps" and live mode on older models. https://github.com/seemoo-lab/fitness-app (2019)
+- **34C3 "Doping your Fitbit" (2017).** Reports that cloud-issued credentials were bound to the device ID and replayable, and that a plaintext "live mode" existed. https://hackaday.com/2017/12/29/34c3-fitbit-sniffing-and-firmware-hacking
+- **Fereidooni et al., "Breaking Fitness Records without Moving" (arXiv 2017).** Covers the sync protocol's semantics and end-to-end encryption, bypassed by a hardware attack. https://arxiv.org/abs/1706.09165
+- **Two more papers, low confidence (read from search excerpts only; the PDFs were not read):**
+  - Classen et al., IMWUT 2018, Fitbit app, firmware and cloud: https://homepages.inf.ed.ac.uk/ppatras/pub/imwut18.pdf
+  - breakMi (CHES 2022; Hardwear.io 2023 talk), which extends its toolkit to Fitbit's custom protocols: https://nebelwelt.net/files/22CHES.pdf and https://www.hardwear.io/usa-2023/presentation/breakMi-reversing-exploiting-and-fixing-xiaomi-and-fitbit-fitness-tracking-ecosystems.pdf
+- **How the older work relates to the Air.** The older trackers used a custom "airlink"/megadump packet protocol. The Air uses Golden Gate (IP/DTLS/CoAP). fitbit_air's research log separates the classic `AirlinkPacketDecoder` pairing flow in Google Health from the Golden Gate pairing handler (research.md, "Tap-path reassessment"). The old dump formats probably do not transfer directly; this is an inference.
+  - The cloud-provisioned per-device key model does look similar. Then: credentials from the Fitbit server, tied to the device ID. Now: primary and secondary keys from the account API.
+  - A "fitbit-rs" project was not searched for.
 
 ## Device & GATT services
 
-_To fill._
+All of the following is Fitbit Air, from fitbit_air's GATT dump on firmware 67.20001.253.2 (research.md) unless noted.
+
+- **Device Information.** Model `67`, manufacturer `Fitbit`. There are eight GATT services in all.
+- **Services seen:**
+  - GAP and GATT
+  - Device Information (0x180A)
+  - `ABBAFD00-E56A-484C-B832-8B17CF6CBFE8`: link status. `ABBAFD01` is the current connection configuration (interval, latency, timeout, MTU, mode). `ABBAFD02` is connection status (bonded and encrypted flags, data-length limits). Both can be read without opening DTLS.
+  - `ABBAFF00-E56A-484C-B832-8B17CF6CBFE8`: the Golden Gate tracker channel. The phone writes `ABBAFF01` (write without response); the band notifies on `ABBAFF02`. Golden Gate's rx/tx labels are reversed relative to AirBuzz's, so these are described by direction here.
+  - `AC2F0045-8182-4BE5-91E0-2992E6B40EBB`: Golden Gate GATT-cache confirmation.
+  - Heart Rate Service `0x180D` with measurement `0x2A37`.
+  - `4EEE1C00-4133-479B-8663-02C84BDC14BE`: unclassified, with five notify/indicate characteristics. Google Health does not reference it.
+- **Not present:** Battery Service (0x180F), Immediate Alert (0x1802) and Alert Notification (0x1811). Source: https://github.com/ThoreKoritzius/fitbit-air/blob/main/doc/research.md
+- **Golden Gate's reference UUID table** (https://github.com/Google-Health-API/golden-gate/blob/b8a6f2552e12aaf92c1549dc88a41c9b7e73f1aa/platform/apple/apps/host/Source/BluetoothConfiguration%2BDefaults.swift, read 2026-12-05):
+  - Lists `ABBAFF00` as "the original, but now deprecated" service and `FD62` as "the shiny new, 16-bit" service, with the same `ABBAFF01`/`ABBAFF02` characteristics.
+  - Also lists `ABBAFC00` (preferred connection configuration and mode, plus a general-purpose command characteristic) and `ABBAFD03` (bond secure).
+  - This is reference code, not Air firmware.
+- **Conflict.** Pebble's README gives the Air's tracker service as `0xFD62`. fitbit_air's dump and AirBuzz's working iOS code use `ABBAFF00`. Possibly FD62 is only advertised, or newer firmware differs; this is unresolved. Code should look for both.
+- **Live link parameters, from one Android measurement:** encrypted=true, MTU 247, interval 150 ms (research.md).
+- **Heart rate over standard 0x180D:**
+  - Notifications arrive only while Google Health's "Share heart rate" session is active. Before that, subscribing succeeds but no data comes.
+  - Samples arrive about once a second as standard UINT8/UINT16 BPM. Pebble reports RR intervals in 1/1024 s.
+  - No keys or DTLS are needed.
+  - Verified on Android by fitbit_air. AyushSagar16 says any BLE central can subscribe. Pebble's table says "Needs sharing turned on" and does not mark it verified on iOS.
+  - Google's help page lists the Air among devices that can share HR with Bluetooth Heart Rate Profile equipment and apps. It is enabled per session in Google Health (Connections, then the device, then Share heart rate) and affects battery: https://support.google.com/googlehealth/answer/14236705?hl=en
+- **Phone-side GATT service.** Google Health hosts `16BCFD00-253F-C348-E831-0DB3E334D580` (ANCS-like source, control and data characteristics) on the phone, and the Air connects to it. Another app cannot use it. Source: fitbit_air research.md.
+- **ANCS.** Pebble's Bluetooth trace found that the Air does not subscribe to Apple's ANCS (Pebble README, "What the Air can't do from an iPhone").
 
 ## Protocol observations
 
-_To fill._
+- **Stack.** BLE GATT, then Gattlink (reliable, windowed fragmentation with sequence numbers and ACKs), then IPv4/UDP on link-local 169.254.0.x, port 5684, then DTLS 1.2, then CoAP with protobuf bodies. Sources: jotx19 README and Pebble PROTOCOL.md.
+- **Roles.** The band is the DTLS client and sends the ClientHello. The phone is the DTLS server.
+  - The band offers PSK-AES128-CCM (0xC0A4), PSK-AES128-GCM-SHA256 and ECDHE-PSK-AES128-CBC-SHA256.
+  - The official app chooses TLS_PSK_WITH_AES_128_CCM, with extended master secret.
+  - Plain PSK has no forward secrecy (jotx19).
+  - The band is also a CoAP client: it POSTs to phone-side `/events` and `/eventsSecure` (EventSet protobuf), `/sync/request` and `/aspen/info` (Pebble RESEARCH.md; fitbit_air research.md).
+- **Two DTLS identities.**
+  - **"BOOTSTRAP":** a fixed key published in open-source code (for example AirBuzz `Core/ab_session.c`). Over it, only `/settings` and `/md/606` (DeviceInfo: battery level, millivolts, on-charger) answer. `liveactivity`, `/alarms`, `/sync/status`, `sb/records`, `aspen/info` and `aspen/summary` return CoAP 4.01 Unauthorized (fitbit_air research.md, "Read-only resource boundary").
+  - **Mobile-data identity:** the PSK identity looks like `MD-<keyId, 8 hex>-<expiry, 8 hex>` and selects one of two 16-byte keys (primary and secondary), each with a 32-bit key ID (Pebble README, "Keys and the handshake").
+- **Where the per-device keys come from.**
+  - Both fitbit_air (decompiled Android Google Health) and Pebble (live iOS capture) say Google Health fetches them from the user's account: `user/-/devices/device/<id>/keys(.json)`, returning `primaryKey` and `secondaryKey` objects. They are not derived from the Bluetooth address.
+  - On Android they are cached in a keystore-backed file. On iOS they are not reachable by other apps.
+  - Pebble got them only by MITM-proxying the official app's own traffic with a user-installed CA. Its log says the iOS app reaches Google gRPC hosts (`fitbit-pa.googleapis.com`) and needed a patched mitmproxy to handle `grpc-exp`.
+  - Sources: fitbit_air research.md ("Credential provisioning confirmation"); Pebble RESEARCH.md.
+  - Rotation is unknown. The identity carries an expiry and there are two keys, but no source documents the schedule.
+- **Routes the official app uses** (Pebble's decrypted trace): GET `/alarms`, `/device/info`, `/liveactivity`, `/aspen/info`, `/app/outbox`, `/exercise/sessions` and `/sync/dump`, plus sync-related PUTs. Only the route names are public; no payloads are decoded.
+- **liveactivity schema** (fitbit_air research.md; Pebble):
+  - Fields: timestamp, steps, distance, calories, elevation, active_minutes, heart_rate, heart_rate_confidence, daily_zone_minutes and weekly_zone_minutes.
+  - Google Health polls it about once a second in the foreground.
+  - It returns 4.01 over BOOTSTRAP and works with the device keys (Pebble).
+  - It is a current-day snapshot, not history.
+- **Haptics.** There is no "buzz" command. Changing the haptic intensity in `/settings` (protobuf value 1 off, 2 low, 3 high) produces a single pulse. In this protocol, PUT `/settings` is the read and POST is the write (fitbit_air; Pebble).
+- **Single shared secure channel.**
+  - "The Air has one secure channel shared with Google Health." A third-party session desynchronises Google Health, which recovers through a watchdog reconnect after about 60 s.
+  - fitbit_air hands the channel back by running a handshake that refuses every identity. This makes the Air reset the link for all clients, so Google Health resynchronises at once. AirBuzz uses the same trick.
+  - In 8 of 8 measured trials, Google Health syncs completed when a command was sent during a sync.
+  - All GATT clients on the link receive the tracker channel's notifications. A listen-only client can watch traffic timing, though the payloads are encrypted.
+  - Source: fitbit_air research.md.
+- **Events.** Event IDs are four packed ASCII bytes: `rset`, `bsnc`, `cgps`, `ping`, `aofl`, `wrs+`/`wrs-` (wrist on/off). No tap event is exported.
+  - **Conflict:** fitbit_air received WRS_ON/WRS_OFF matching a physical removal and replacement of the band. Pebble's Air "has only ever sent `rset`".
+- **Battery source.** fitbit_air reads `/md/606` over BOOTSTRAP. Pebble reads `/device/info` field 13 with device keys. These may be the same resource under two path names; this is unconfirmed.
 
 ## Open questions
 
-- Can historical data be accessed directly?
-- How do authentication and pairing work?
-- Can this coexist with the official companion app?
-- Can iOS background sync be made reliable?
+Answers to the four existing questions, from current public evidence:
+
+- **Can historical data be accessed directly?** No one has shown it yet.
+  - Route names for history exist in a decrypted official session: `/sync/dump`, `/exercise/sessions`, `/app/outbox`, plus band-initiated `/sync/request` (Pebble RESEARCH.md).
+  - `/sync/status` returns 4.01 over BOOTSTRAP (fitbit_air), so any history access needs the per-device keys.
+  - No payload schema, paging, or sync-acknowledgement semantics are published.
+  - Risk (inference): if a sync acknowledges or deletes data on the band, a third-party sync could take data that Google Health never receives. Pebble deliberately sends no sync acknowledgements or deletions.
+- **How do authentication and pairing work?**
+  - Pairing and provisioning are owned by Google Health and a Google account; the account is required to set up the Air (Google Store listing).
+  - The session key is a per-device PSK fetched from the account (see Protocol observations).
+  - No project has paired or provisioned an Air without Google Health. Every project relies on the existing OS-level bond.
+  - Unknown: whether the account key endpoint can be called by a third-party client with ordinary Google OAuth (Pebble needed a MITM of the official app), and the key rotation and expiry policy.
+- **Can this coexist with the official companion app?**
+  - Yes, with care: short sessions plus the refused-handshake handoff. This is measured on Android (fitbit_air, 8/8) and claimed on iOS (AirBuzz README).
+  - Pebble keeps sessions short (about 3 s for an activity read, 35 s hard timeout).
+  - A long-held session stops Google Health syncing.
+  - On iOS, `retrieveConnectedPeripherals(withServices:)` returns peripherals that other apps connected. Apple: "The list of connected peripherals can include those that other apps have connected. You need to connect these peripherals locally ... before using them." https://developer.apple.com/documentation/corebluetooth/cbcentralmanager/retrieveconnectedperipherals(withservices:)
+  - AirBuzz finds the band this way, then connects without scanning or re-pairing (App/Sources/AirLink.swift, `retrieveBand()`).
+- **Can iOS background sync be made reliable?** Unproven.
+  - AirBuzz declares the `bluetooth-central` and `audio` background modes and uses CoreBluetooth state restoration (`CBCentralManagerOptionRestoreIdentifierKey`).
+  - It plays looping silent audio to stay awake for timers (App/Resources/Info.plist; App/Sources/KeepAlive.swift).
+  - Pebble offers an opt-in "Keep Pebble running" with silent audio plus `voip` and `audio` modes.
+  - Neither reports a reliability measurement.
+  - Inference: the silent-audio approach is likely to be a problem for App Store review. Nobody has documented periodic background sync on iOS.
+
+New open questions:
+
+- Is the tracker service `FD62` or `ABBAFF00` on current firmware, and does it change across firmware versions?
+- What do `/sync/dump` and `/exercise/sessions` return (protobuf schema, intraday resolution, sleep, HRV), and does reading them change band state?
+- Does standard 0x180D HR stream to a third-party iOS app on the same iPhone that runs Google Health, while sharing is on? This is verified only on Android.
+- Can Apple Health writes reasonably avoid double counting if Google Health also writes to Apple Health? Nothing found either way; not researched.
+- How long does a fetched key stay valid, and what happens after Google Health rotates it?
+- Is the Air protocol stable across firmware? Every finding above is from one or two devices and one firmware family.
+
+## Sources
+
+All accessed 2026-12-05. Dates are the source's own where known.
+
+- https://github.com/ThoreKoritzius/fitbit-air (created 2026-10-14, pushed 2026-11-30): README, doc/research.md, doc/architecture.md, doc/background.md
+- https://pub.dev/packages/fitbit_air (v0.4.0)
+- https://github.com/octavi42/airbuzz-app (created 2026-11-22, pushed 2026-12-04): README, CLAUDE.md, App/Sources/AirLink.swift, AirLinkDelegates.swift, KeepAlive.swift, App/Resources/Info.plist, Core/ab_session.c
+- https://github.com/medpar/pebble (created 2026-10-14, pushed 2026-10-26): README, docs/PROTOCOL.md, docs/RESEARCH.md
+- https://github.com/jotx19/fitbit-air-ble-protocol (2026-10-26)
+- https://github.com/paceaitian/fitbit-air-notification-bridge (2026-08-11)
+- https://github.com/srineere/cuff (2026-11-03)
+- https://github.com/AyushSagar16/fitbit-air (2026-08-10)
+- https://github.com/Google-Health-API/golden-gate (archived; pinned commit b8a6f25)
+- https://9to5google.com/?p=739474 (2026-11-23)
+- https://gadgetsandwearables.com/?p=18603353 (2026-11-24)
+- https://support.google.com/googlehealth/answer/14236705 (undated)
+- https://store.google.com/us/product/google_fitbit_air and https://blog.google/intl/en-au/products/devices-services/introducing-the-all-new-fitbit-air/ (launch May 2026)
+- https://developers.google.com/health/about and https://developers.google.com/health/migration (undated, conflicting dates)
+- https://developer.apple.com/documentation/corebluetooth/cbcentralmanager/retrieveconnectedperipherals(withservices:)
+- https://gadgetbridge.org/gadgets/ and https://gadgetbridge.org/gadgets/generic-support/
+- Codeberg issue search for "fitbit": https://codeberg.org/Freeyourgadget/Gadgetbridge/issues?q=fitbit
+- https://github.com/benallard/galileo (2023), https://github.com/openyou/libfitbit (archived), https://github.com/mrquincle/fitbit-fatbat (2014), https://github.com/seemoo-lab/fitness-app (2019)
+- https://hackaday.com/2017/12/29/34c3-fitbit-sniffing-and-firmware-hacking (2017-12-29)
+- https://arxiv.org/abs/1706.09165 (2017-06-28)
+- Excerpt only: https://homepages.inf.ed.ac.uk/ppatras/pub/imwut18.pdf (2018), https://nebelwelt.net/files/22CHES.pdf (2022)
+
+### Method
+
+- Built-in WebSearch and WebFetch.
+- The `gh` CLI for repository metadata, READMEs and source files.
+- The Codeberg public API for the Gadgetbridge issue search, and Apple's documentation JSON for the CoreBluetooth quote.
+- No Firecrawl or Parallel tools; no credits spent.
+- Nothing in the repository was changed.
