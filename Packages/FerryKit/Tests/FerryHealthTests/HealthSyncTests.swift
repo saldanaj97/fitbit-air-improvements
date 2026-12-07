@@ -1,6 +1,6 @@
+@testable import FerryHealth
 import Foundation
 import Testing
-@testable import FerryHealth
 
 @MainActor
 final class FakeWriter: HealthSampleWriting {
@@ -28,6 +28,7 @@ struct HealthSyncTests {
     let store = PendingMinuteStore(
         url: FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString)/pending.json")
     )
+    // swiftlint:disable:next force_unwrapping
     let defaults = UserDefaults(suiteName: "HealthSyncTests.\(UUID().uuidString)")!
 
     func makeSync() -> HealthSync {

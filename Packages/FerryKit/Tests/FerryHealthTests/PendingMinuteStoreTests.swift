@@ -1,6 +1,6 @@
+@testable import FerryHealth
 import Foundation
 import Testing
-@testable import FerryHealth
 
 struct PendingMinuteStoreTests {
     let t0 = Date(timeIntervalSince1970: 1_796_662_800)

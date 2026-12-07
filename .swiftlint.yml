@@ -1,0 +1,23 @@
+included:
+  - App
+  - Packages/FerryKit/Sources
+  - Packages/FerryKit/Tests
+excluded:
+  - Packages/FerryKit/.build
+disabled_rules:
+  - trailing_comma        # SwiftFormat owns commas
+  - opening_brace         # SwiftFormat owns brace placement
+  - identifier_name       # short names like t0, rr, at read fine here
+line_length:
+  warning: 120
+  error: 160
+  ignores_comments: true
+type_body_length: 300
+file_length: 500
+force_unwrapping:
+  severity: warning
+opt_in_rules:
+  - force_unwrapping
+  - empty_count
+  - first_where
+  - sorted_imports

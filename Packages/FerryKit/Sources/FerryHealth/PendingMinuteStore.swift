@@ -27,8 +27,8 @@ public struct PendingMinuteStore: Sendable {
         )
         var options: Data.WritingOptions = [.atomic]
         #if os(iOS)
-        // Writable after the first unlock, so background writes work while the phone is locked.
-        options.insert(.completeFileProtectionUntilFirstUserAuthentication)
+            // Writable after the first unlock, so background writes work while the phone is locked.
+            options.insert(.completeFileProtectionUntilFirstUserAuthentication)
         #endif
         try JSONEncoder().encode(minutes).write(to: url, options: options)
     }

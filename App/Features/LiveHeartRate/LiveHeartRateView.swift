@@ -78,7 +78,8 @@ struct LiveHeartRateView: View {
         case let .failed(message): "A write failed: \(message). Ferry will retry."
         case .writing:
             if let last = health.lastWritten {
-                "Saved \(health.minutesWritten) minute(s) this session. Last: \(Int(last.averageBPM.rounded())) BPM avg of \(last.readingCount) readings.\(pendingText)"
+                "Saved \(health.minutesWritten) minute(s) this session. "
+                    + "Last: \(Int(last.averageBPM.rounded())) BPM avg of \(last.readingCount) readings.\(pendingText)"
             } else {
                 "On. Saves one averaged reading per minute."
             }

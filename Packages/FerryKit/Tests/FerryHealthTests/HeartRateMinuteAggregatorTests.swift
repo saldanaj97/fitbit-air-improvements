@@ -1,10 +1,10 @@
+@testable import FerryHealth
 import Foundation
 import HealthKit
 import Testing
-@testable import FerryHealth
 
 struct HeartRateMinuteAggregatorTests {
-    // 2026-12-07 17:00:00 UTC, a whole minute.
+    /// 2026-12-07 17:00:00 UTC, a whole minute.
     let t0 = Date(timeIntervalSince1970: 1_796_662_800)
 
     @Test func emitsPreviousMinuteWhenANewMinuteStarts() throws {

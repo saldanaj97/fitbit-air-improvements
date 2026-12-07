@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct FerryApp: App {
-    // Created in init, not lazily by a view, so a background relaunch builds it too.
+    /// Created in init, not lazily by a view, so a background relaunch builds it too.
     private let model: AppModel
 
     init() {

@@ -1,6 +1,6 @@
+@testable import FerryBLE
 import Foundation
 import Testing
-@testable import FerryBLE
 
 struct HeartRateMeasurementTests {
     @Test func uint8HeartRateWithoutContactSupport() throws {
