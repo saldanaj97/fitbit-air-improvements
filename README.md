@@ -47,9 +47,11 @@ App/                     SwiftUI app target
   Features/LiveHeartRate/
 Packages/FerryKit/       Local Swift package with the app's logic
   Sources/FerryBLE/      Band discovery, connection, heart-rate parser
-  Sources/FerryHealth/   Per-minute averaging and Apple Health writes
+  Sources/FerryHealth/   Per-minute averaging, the on-disk write queue and Apple Health sync
   Tests/
 Configs/                 Shared xcconfig; Local.xcconfig (gitignored) holds your signing team
+scripts/check            All local checks (format, lint, tests, build)
+.githooks/pre-push       Runs scripts/check before a push
 docs/                    Research notes
 ```
 
@@ -59,6 +61,14 @@ docs/                    Research notes
 2. Create `Configs/Local.xcconfig` containing `DEVELOPMENT_TEAM = <your team ID>`.
 3. `xcodegen generate`, then open `Ferry.xcodeproj` and run on a device (Bluetooth does not work in the simulator).
 4. Package tests: `cd Packages/FerryKit && swift test`.
+
+## Checks
+
+Everything runs locally; there is no hosted CI.
+
+- `scripts/check` runs SwiftFormat (lint mode), SwiftLint (strict), the package tests and a Simulator build of the app. `scripts/check --fix` applies formatting first.
+- `git config core.hooksPath .githooks` makes `scripts/check` run before every push. Skip it once with `git push --no-verify`.
+- Tools: `brew install swiftformat swiftlint xcodegen`.
 
 ## Disclaimer
 

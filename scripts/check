@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Runs every local check: format, lint, package tests, and an app build.
+# Usage: scripts/check [--fix]   (--fix applies SwiftFormat instead of only reporting)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+step() { printf '\n==> %s\n' "$1"; }
+
+for tool in swiftformat swiftlint xcodegen xcodebuild; do
+    command -v "$tool" >/dev/null || { echo "missing: $tool (brew install $tool)"; exit 1; }
+done
+
+step "SwiftFormat"
+if [[ "${1:-}" == "--fix" ]]; then swiftformat . --quiet; else swiftformat . --lint --quiet; fi
+
+step "SwiftLint"
+swiftlint lint --quiet --strict
+
+step "Package tests"
+(cd Packages/FerryKit && swift test --quiet)
+
+step "App build (iOS Simulator)"
+xcodegen generate --quiet
+xcodebuild -project Ferry.xcodeproj -scheme Ferry \
+    -destination 'generic/platform=iOS Simulator' \
+    -derivedDataPath .build/check \
+    build -quiet
+
+printf '\nAll checks passed.\n'
