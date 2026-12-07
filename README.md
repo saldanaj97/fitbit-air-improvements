@@ -27,6 +27,9 @@ Early prototype. Phase 1 streams live heart rate from the band's standard Blueto
 - [ ] 3. Access historical data
 - [x] 4. Write readings to HealthKit (per-minute heart rate, verified in the Health app 2026-12-07)
 - [ ] 5. Evaluate background sync, timestamps and duplicate prevention
+  - [x] Background streaming and per-minute saving with the phone locked (verified 2026-12-07: 10 consecutive minutes, no gaps)
+  - [ ] Recovery after iOS terminates the app (state restoration), and after the band goes out of range
+  - [ ] Overlap with Google Health's own heart rate writes
 
 ## Open questions
 
@@ -47,9 +50,11 @@ App/                     SwiftUI app target
   Features/LiveHeartRate/
 Packages/FerryKit/       Local Swift package with the app's logic
   Sources/FerryBLE/      Band discovery, connection, heart-rate parser
-  Sources/FerryHealth/   Per-minute averaging and Apple Health writes
+  Sources/FerryHealth/   Per-minute averaging, the on-disk write queue and Apple Health sync
   Tests/
 Configs/                 Shared xcconfig; Local.xcconfig (gitignored) holds your signing team
+scripts/check            All local checks (format, lint, tests, build)
+.githooks/pre-push       Runs scripts/check before a push
 docs/                    Research notes
 ```
 
@@ -59,6 +64,14 @@ docs/                    Research notes
 2. Create `Configs/Local.xcconfig` containing `DEVELOPMENT_TEAM = <your team ID>`.
 3. `xcodegen generate`, then open `Ferry.xcodeproj` and run on a device (Bluetooth does not work in the simulator).
 4. Package tests: `cd Packages/FerryKit && swift test`.
+
+## Checks
+
+Everything runs locally; there is no hosted CI.
+
+- `scripts/check` runs SwiftFormat (lint mode), SwiftLint (strict), the package tests and a Simulator build of the app. `scripts/check --fix` applies formatting first.
+- `git config core.hooksPath .githooks` makes `scripts/check` run before every push. Skip it once with `git push --no-verify`.
+- Tools: `brew install swiftformat swiftlint xcodegen`.
 
 ## Disclaimer
 

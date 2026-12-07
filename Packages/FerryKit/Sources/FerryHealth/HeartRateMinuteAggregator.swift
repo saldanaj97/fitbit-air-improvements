@@ -61,14 +61,16 @@ public struct HeartRateMinuteAggregator: Sendable {
     /// The minute in progress without resetting it. When the minute completes, it is
     /// emitted again with more readings and a higher sync version, replacing this one.
     public func snapshot() -> HeartRateMinute? {
-        guard let minuteStart, let first, let last, !values.isEmpty else { return nil }
+        guard let minuteStart, let first, let last, let minBPM = values.min(), let maxBPM = values.max() else {
+            return nil
+        }
         return HeartRateMinute(
             minuteStart: minuteStart,
             firstReading: first,
             lastReading: last,
             averageBPM: Double(values.reduce(0, +)) / Double(values.count),
-            minBPM: values.min()!,
-            maxBPM: values.max()!,
+            minBPM: minBPM,
+            maxBPM: maxBPM,
             readingCount: values.count
         )
     }

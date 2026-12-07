@@ -1,0 +1,11 @@
+--swiftversion 6.0
+--exclude .build,DerivedData,Ferry.xcodeproj,Packages/FerryKit/.build
+--indent 4
+--maxwidth 120
+--wraparguments before-first
+--wrapparameters before-first
+--wrapcollections before-first
+--commas always
+--self remove
+--stripunusedargs closure-only
+--disable redundantReturn

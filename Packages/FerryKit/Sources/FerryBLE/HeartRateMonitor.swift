@@ -111,7 +111,7 @@ public final class HeartRateMonitor: NSObject {
 }
 
 extension HeartRateMonitor: CBCentralManagerDelegate {
-    nonisolated public func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+    public nonisolated func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
         // Safe: the central's queue is the main queue, so this callback already runs there.
         nonisolated(unsafe) let restored = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral])?.first
         MainActor.assumeIsolated {
@@ -125,7 +125,7 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
         }
     }
 
-    nonisolated public func centralManagerDidUpdateState(_ central: CBCentralManager) {
+    public nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
         let state = central.state
         MainActor.assumeIsolated {
             switch state {
@@ -138,7 +138,7 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
         }
     }
 
-    nonisolated public func centralManager(
+    public nonisolated func centralManager(
         _ central: CBCentralManager,
         didDiscover peripheral: CBPeripheral,
         advertisementData: [String: Any],
@@ -147,14 +147,14 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
         MainActor.assumeIsolated { connect(peripheral) }
     }
 
-    nonisolated public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+    public nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         MainActor.assumeIsolated {
             state = .connected(name: peripheral.name ?? "Band")
             peripheral.discoverServices([BandUUIDs.heartRateService])
         }
     }
 
-    nonisolated public func centralManager(
+    public nonisolated func centralManager(
         _ central: CBCentralManager,
         didFailToConnect peripheral: CBPeripheral,
         error: Error?
@@ -170,13 +170,13 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
             state = .failed("Connection failed: \(message). Retrying in 5 seconds…")
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(5))
-                guard let self, self.wantsStart, self.peripheral == nil else { return }
-                self.findBand()
+                guard let self, wantsStart, self.peripheral == nil else { return }
+                findBand()
             }
         }
     }
 
-    nonisolated public func centralManager(
+    public nonisolated func centralManager(
         _ central: CBCentralManager,
         didDisconnectPeripheral peripheral: CBPeripheral,
         error: Error?
@@ -195,7 +195,7 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
 }
 
 extension HeartRateMonitor: CBPeripheralDelegate {
-    nonisolated public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+    public nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         MainActor.assumeIsolated {
             guard let service = peripheral.services?.first(where: { $0.uuid == BandUUIDs.heartRateService }) else {
                 state = .failed("Band exposes no Heart Rate Service. Is \"Share heart rate\" on in Google Health?")
@@ -205,13 +205,15 @@ extension HeartRateMonitor: CBPeripheralDelegate {
         }
     }
 
-    nonisolated public func peripheral(
+    public nonisolated func peripheral(
         _ peripheral: CBPeripheral,
         didDiscoverCharacteristicsFor service: CBService,
         error: Error?
     ) {
         MainActor.assumeIsolated {
-            guard let measurement = service.characteristics?.first(where: { $0.uuid == BandUUIDs.heartRateMeasurement }) else {
+            guard let measurement = service.characteristics?
+                .first(where: { $0.uuid == BandUUIDs.heartRateMeasurement })
+            else {
                 state = .failed("Heart Rate Service has no measurement characteristic")
                 return
             }
@@ -219,7 +221,7 @@ extension HeartRateMonitor: CBPeripheralDelegate {
         }
     }
 
-    nonisolated public func peripheral(
+    public nonisolated func peripheral(
         _ peripheral: CBPeripheral,
         didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?

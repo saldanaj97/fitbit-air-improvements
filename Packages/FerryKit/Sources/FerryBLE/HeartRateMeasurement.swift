@@ -64,7 +64,7 @@ public struct HeartRateMeasurement: Equatable, Sendable {
         var intervals: [TimeInterval] = []
         if flags & 0x10 != 0 {
             while index < bytes.count {
-                intervals.append(Double(try readUInt16("rrInterval")) / 1024)
+                try intervals.append(Double(readUInt16("rrInterval")) / 1024)
             }
         }
         rrIntervals = intervals
