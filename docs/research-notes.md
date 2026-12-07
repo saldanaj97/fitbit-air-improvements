@@ -169,7 +169,9 @@ New open questions:
 
 - Is the tracker service `FD62` or `ABBAFF00` on current firmware, and does it change across firmware versions?
 - What do `/sync/dump` and `/exercise/sessions` return (protobuf schema, intraday resolution, sleep, HRV), and does reading them change band state?
-- Does standard 0x180D HR stream to a third-party iOS app on the same iPhone that runs Google Health, while sharing is on? This is verified only on Android.
+- ~~Does standard 0x180D HR stream to a third-party iOS app on the same iPhone that runs Google Health, while sharing is on?~~ **Answered: yes.** Verified on iOS 2026-12-07 with Ferry on an iPhone 15 Pro, with Google Health installed and paired, and "Share heart rate" on (always visible). Ferry subscribed to 0x2A37 and received about one sample per second.
+  - Observed flags: sensor contact reported as not supported, and no RR intervals in the samples seen. Energy expended not seen.
+  - Not yet checked: whether Ferry found the band through `retrieveConnectedPeripherals` or by scanning, and whether Google Health was running at the time.
 - Can Apple Health writes reasonably avoid double counting if Google Health also writes to Apple Health? Nothing found either way; not researched.
 - How long does a fetched key stay valid, and what happens after Google Health rotates it?
 - Is the Air protocol stable across firmware? Every finding above is from one or two devices and one firmware family.
