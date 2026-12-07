@@ -1,4 +1,5 @@
 import FerryBLE
+import FerryHealth
 import Foundation
 import Observation
 
@@ -16,7 +17,7 @@ final class AppModel {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         monitor.onMeasurement = { [health] measurement, date in
-            health.record(measurement, at: date)
+            health.record(bpm: measurement.beatsPerMinute, at: date)
         }
         // Reconnect at every launch if the user left streaming on. This also recreates the
         // central manager with its restore identifier, which state restoration requires.

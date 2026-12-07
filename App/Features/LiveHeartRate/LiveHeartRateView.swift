@@ -1,4 +1,5 @@
 import FerryBLE
+import FerryHealth
 import SwiftUI
 
 struct LiveHeartRateView: View {

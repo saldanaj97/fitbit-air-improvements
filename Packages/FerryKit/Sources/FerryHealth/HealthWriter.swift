@@ -1,9 +1,18 @@
 import Foundation
 import HealthKit
 
+/// What `HealthSync` needs from Apple Health, so tests can substitute a fake.
+@MainActor
+public protocol HealthSampleWriting: AnyObject {
+    var isAvailable: Bool { get }
+    var canWrite: Bool { get }
+    func requestAuthorization() async throws
+    func save(_ minute: HeartRateMinute) async throws
+}
+
 /// Writes heart rate minutes to Apple Health.
 @MainActor
-public final class HealthWriter {
+public final class HealthWriter: HealthSampleWriting {
     public enum WriteError: Error, Equatable {
         case healthDataUnavailable
         case notAuthorized

@@ -1,5 +1,3 @@
-import FerryBLE
-import FerryHealth
 import Foundation
 import Observation
 
@@ -9,8 +7,8 @@ import Observation
 /// survives the app being suspended or terminated and is written on the next attempt.
 @MainActor
 @Observable
-final class HealthSync {
-    enum Status: Equatable {
+public final class HealthSync {
+    public enum Status: Equatable, Sendable {
         case off
         case unavailable
         case denied
@@ -18,24 +16,29 @@ final class HealthSync {
         case failed(String)
     }
 
-    private(set) var status: Status = .off
-    private(set) var minutesWritten = 0
-    private(set) var lastWritten: HeartRateMinute?
-    private(set) var pendingCount = 0
+    public private(set) var status: Status = .off
+    public private(set) var minutesWritten = 0
+    public private(set) var lastWritten: HeartRateMinute?
+    public private(set) var pendingCount = 0
 
-    @ObservationIgnored private let writer = HealthWriter()
+    @ObservationIgnored private let writer: any HealthSampleWriting
     @ObservationIgnored private let store: PendingMinuteStore
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var aggregator = HeartRateMinuteAggregator()
     @ObservationIgnored private var pending: [HeartRateMinute] = []
     @ObservationIgnored private var failures: [String: Int] = [:]
-    @ObservationIgnored private var isDraining = false
+    @ObservationIgnored private var drainTask: Task<Void, Never>?
 
     private static let enabledKey = "healthWritesEnabled"
     /// A minute HealthKit rejects this many times is dropped, so it can't block later ones.
     private static let maxAttempts = 3
 
-    init(store: PendingMinuteStore = PendingMinuteStore(url: PendingMinuteStore.defaultURL()), defaults: UserDefaults = .standard) {
+    public init(
+        writer: any HealthSampleWriting = HealthWriter(),
+        store: PendingMinuteStore = PendingMinuteStore(url: PendingMinuteStore.defaultURL()),
+        defaults: UserDefaults = .standard
+    ) {
+        self.writer = writer
         self.store = store
         self.defaults = defaults
         pending = store.load()
@@ -51,12 +54,12 @@ final class HealthSync {
         retryPending()
     }
 
-    var isOn: Bool {
+    public var isOn: Bool {
         if case .off = status { return false }
         return true
     }
 
-    func enable() async {
+    public func enable() async {
         defaults.set(true, forKey: Self.enabledKey)
         guard writer.isAvailable else {
             status = .unavailable
@@ -71,42 +74,56 @@ final class HealthSync {
         }
     }
 
-    func disable() {
+    public func disable() {
         flush()
         defaults.set(false, forKey: Self.enabledKey)
         status = .off
     }
 
-    func record(_ measurement: HeartRateMeasurement, at date: Date) {
-        guard status == .writing else { return }
-        if let minute = aggregator.add(bpm: measurement.beatsPerMinute, at: date) {
+    public func record(bpm: Int, at date: Date) {
+        guard isCollecting else { return }
+        if let minute = aggregator.add(bpm: bpm, at: date) {
             enqueue(minute)
         }
     }
 
     /// Writes and closes the minute in progress, when streaming stops.
-    func flush() {
-        guard status == .writing, let minute = aggregator.flush() else { return }
+    public func flush() {
+        guard isCollecting, let minute = aggregator.flush() else { return }
         enqueue(minute)
     }
 
     /// Writes the minute so far but keeps it open, when the app goes to the background.
     /// The full minute later replaces it (same sync identifier, higher version).
-    func checkpoint() {
-        guard status == .writing, let minute = aggregator.snapshot() else { return }
+    public func checkpoint() {
+        guard isCollecting, let minute = aggregator.snapshot() else { return }
         enqueue(minute)
     }
 
     /// Writes anything left in the queue, e.g. at launch or when the app becomes active.
-    func retryPending() {
+    public func retryPending() {
         guard !pending.isEmpty else { return }
-        Task { await drain() }
+        scheduleDrain()
+    }
+
+    /// Waits for any write in progress to finish. Used by tests and before suspension.
+    public func waitForWrites() async {
+        await drainTask?.value
     }
 
     private func enqueue(_ minute: HeartRateMinute) {
         pending = PendingMinuteStore.merging(minute, into: pending)
         persist()
-        Task { await drain() }
+        scheduleDrain()
+    }
+
+    /// One drain at a time. A running drain also picks up minutes queued while it saves.
+    private func scheduleDrain() {
+        guard drainTask == nil else { return }
+        drainTask = Task {
+            await drain()
+            drainTask = nil
+        }
     }
 
     private func persist() {
@@ -120,9 +137,7 @@ final class HealthSync {
 
     private func drain() async {
         // Minutes already captured are written even if the toggle was turned off since.
-        guard !isDraining, writer.canWrite else { return }
-        isDraining = true
-        defer { isDraining = false }
+        guard writer.canWrite else { return }
         while let minute = pending.first {
             do {
                 try await writer.save(minute)
@@ -157,6 +172,12 @@ final class HealthSync {
     private func report(_ newStatus: Status) {
         guard isOn else { return }
         status = newStatus
+    }
+
+    /// Readings keep being collected after a failed write; only off, denied or
+    /// unavailable stop collection.
+    private var isCollecting: Bool {
+        status == .writing || isFailed
     }
 
     private var isFailed: Bool {
