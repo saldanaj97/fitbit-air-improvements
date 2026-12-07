@@ -27,6 +27,9 @@ Early prototype. Phase 1 streams live heart rate from the band's standard Blueto
 - [ ] 3. Access historical data
 - [x] 4. Write readings to HealthKit (per-minute heart rate, verified in the Health app 2026-12-07)
 - [ ] 5. Evaluate background sync, timestamps and duplicate prevention
+  - [x] Background streaming and per-minute saving with the phone locked (verified 2026-12-07: 10 consecutive minutes, no gaps)
+  - [ ] Recovery after iOS terminates the app (state restoration), and after the band goes out of range
+  - [ ] Overlap with Google Health's own heart rate writes
 
 ## Open questions
 
