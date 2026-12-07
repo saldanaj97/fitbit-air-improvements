@@ -32,6 +32,7 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSBluetoothAlwaysUsageDescription: Ferry connects to your band over Bluetooth to read your heart rate.
+        UIBackgroundModes: [bluetooth-central]
         NSHealthUpdateUsageDescription: Ferry saves your band's heart rate readings to Apple Health.
     entitlements:
       path: App/Resources/Ferry.entitlements
