@@ -1,7 +1,7 @@
 # fitbit-air-improvements
 
 Exploratory project: sync Fitbit Air data directly to Apple Health (HealthKit) over BLE on iOS, bypassing the companion app.
-Pre-code; see README.md for goals and milestones.
+The app is called Ferry. Early prototype; see README.md for goals, milestones, structure and build steps.
 
 ## Standing rules
 

@@ -1,0 +1,45 @@
+name: Ferry
+options:
+  bundleIdPrefix: dev.juansaldana
+  deploymentTarget:
+    iOS: "27.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+packages:
+  FerryKit:
+    path: Packages/FerryKit
+targets:
+  Ferry:
+    type: application
+    platform: iOS
+    sources:
+      - App
+    configFiles:
+      Debug: Configs/Ferry.xcconfig
+      Release: Configs/Ferry.xcconfig
+    dependencies:
+      - package: FerryKit
+        product: FerryBLE
+    info:
+      path: App/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Ferry
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSBluetoothAlwaysUsageDescription: Ferry connects to your band over Bluetooth to read your heart rate.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.juansaldana.ferry
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  Ferry:
+    build:
+      targets:
+        Ferry: all
+    test:
+      targets: []

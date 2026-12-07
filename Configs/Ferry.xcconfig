@@ -1,0 +1,3 @@
+// Shared build settings. Put your signing team in Configs/Local.xcconfig (gitignored):
+//   DEVELOPMENT_TEAM = ABCDE12345
+#include? "Local.xcconfig"

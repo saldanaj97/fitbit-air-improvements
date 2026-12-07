@@ -1,10 +1,10 @@
-# fitbit-air-improvements
+# Ferry
 
-An exploratory project to find out whether a native iOS app can read data from a Fitbit Air directly over Bluetooth Low Energy (BLE) and write it to Apple Health (HealthKit), without waiting on the Google Health app's sync.
+Ferry is an exploratory iOS app to find out whether a native iOS app can read data from a Fitbit Air directly over Bluetooth Low Energy (BLE) and write it to Apple Health (HealthKit), without waiting on the Google Health app's sync.
 
 ## Status
 
-Exploratory and pre-code. Nothing is implemented yet, and there is no commitment to build a full replacement app.
+Early prototype. Phase 1 streams live heart rate from the band's standard Bluetooth Heart Rate Service (0x180D), which works while "Share heart rate" is on in Google Health. Nothing is written to Apple Health yet, and there is no commitment to build a full replacement app. Prior art and protocol notes are in [docs/research-notes.md](docs/research-notes.md).
 
 ## Goals
 
@@ -35,9 +35,29 @@ Exploratory and pre-code. Nothing is implemented yet, and there is no commitment
 - Can this coexist with the official companion app?
 - Can iOS background sync be made reliable?
 
-## Planned stack
+## Stack
 
-Swift, Core Bluetooth and HealthKit, targeting iOS.
+Swift 6 (strict concurrency), SwiftUI, Core Bluetooth, and later HealthKit and SwiftData, targeting iOS 27. The Xcode project is generated with [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+## Project structure
+
+```
+project.yml              XcodeGen spec (the .xcodeproj is generated, not committed)
+App/                     SwiftUI app target
+  Features/LiveHeartRate/
+Packages/FerryKit/       Local Swift package with the app's logic
+  Sources/FerryBLE/      Band discovery, connection, heart-rate parser
+  Tests/FerryBLETests/
+Configs/                 Shared xcconfig; Local.xcconfig (gitignored) holds your signing team
+docs/                    Research notes
+```
+
+## Build
+
+1. `brew install xcodegen`
+2. Create `Configs/Local.xcconfig` containing `DEVELOPMENT_TEAM = <your team ID>`.
+3. `xcodegen generate`, then open `Ferry.xcodeproj` and run on a device (Bluetooth does not work in the simulator).
+4. Package tests: `cd Packages/FerryKit && swift test`.
 
 ## Disclaimer
 
