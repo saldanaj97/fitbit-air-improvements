@@ -4,6 +4,9 @@ import Foundation
 import Observation
 
 /// Turns live readings into one Apple Health sample per minute.
+///
+/// Minutes go through an on-disk queue, so a minute that isn't confirmed by HealthKit
+/// survives the app being suspended or terminated and is written on the next attempt.
 @MainActor
 @Observable
 final class HealthSync {
@@ -18,11 +21,35 @@ final class HealthSync {
     private(set) var status: Status = .off
     private(set) var minutesWritten = 0
     private(set) var lastWritten: HeartRateMinute?
+    private(set) var pendingCount = 0
 
     @ObservationIgnored private let writer = HealthWriter()
+    @ObservationIgnored private let store: PendingMinuteStore
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var aggregator = HeartRateMinuteAggregator()
     @ObservationIgnored private var pending: [HeartRateMinute] = []
+    @ObservationIgnored private var failures: [String: Int] = [:]
     @ObservationIgnored private var isDraining = false
+
+    private static let enabledKey = "healthWritesEnabled"
+    /// A minute HealthKit rejects this many times is dropped, so it can't block later ones.
+    private static let maxAttempts = 3
+
+    init(store: PendingMinuteStore = PendingMinuteStore(url: PendingMinuteStore.defaultURL()), defaults: UserDefaults = .standard) {
+        self.store = store
+        self.defaults = defaults
+        pending = store.load()
+        pendingCount = pending.count
+        if defaults.bool(forKey: Self.enabledKey) {
+            // Permission was granted before; no prompt is needed to resume.
+            if !writer.isAvailable {
+                status = .unavailable
+            } else {
+                status = writer.canWrite ? .writing : .denied
+            }
+        }
+        retryPending()
+    }
 
     var isOn: Bool {
         if case .off = status { return false }
@@ -30,6 +57,7 @@ final class HealthSync {
     }
 
     func enable() async {
+        defaults.set(true, forKey: Self.enabledKey)
         guard writer.isAvailable else {
             status = .unavailable
             return
@@ -37,6 +65,7 @@ final class HealthSync {
         do {
             try await writer.requestAuthorization()
             status = writer.canWrite ? .writing : .denied
+            retryPending()
         } catch {
             status = .failed(error.localizedDescription)
         }
@@ -44,6 +73,7 @@ final class HealthSync {
 
     func disable() {
         flush()
+        defaults.set(false, forKey: Self.enabledKey)
         status = .off
     }
 
@@ -67,30 +97,70 @@ final class HealthSync {
         enqueue(minute)
     }
 
-    private func enqueue(_ minute: HeartRateMinute) {
-        pending.append(minute)
+    /// Writes anything left in the queue, e.g. at launch or when the app becomes active.
+    func retryPending() {
+        guard !pending.isEmpty else { return }
         Task { await drain() }
     }
 
+    private func enqueue(_ minute: HeartRateMinute) {
+        pending = PendingMinuteStore.merging(minute, into: pending)
+        persist()
+        Task { await drain() }
+    }
+
+    private func persist() {
+        pendingCount = pending.count
+        do {
+            try store.save(pending)
+        } catch {
+            report(.failed("Could not save the pending queue: \(error.localizedDescription)"))
+        }
+    }
+
     private func drain() async {
-        guard !isDraining else { return }
+        // Minutes already captured are written even if the toggle was turned off since.
+        guard !isDraining, writer.canWrite else { return }
         isDraining = true
         defer { isDraining = false }
         while let minute = pending.first {
             do {
                 try await writer.save(minute)
-                pending.removeFirst()
+                removeHead(minute)
                 minutesWritten += 1
                 lastWritten = minute
-                if case .failed = status { status = .writing }
+                if isFailed { report(.writing) }
             } catch HealthWriter.WriteError.notAuthorized {
-                status = .denied
+                // Keep the queue; it is written once permission is back.
+                report(.denied)
                 return
             } catch {
-                // Drop this minute so one bad sample can't block every later write.
-                pending.removeFirst()
-                status = .failed(error.localizedDescription)
+                let attempts = failures[minute.syncIdentifier, default: 0] + 1
+                failures[minute.syncIdentifier] = attempts
+                report(.failed(error.localizedDescription))
+                guard attempts >= Self.maxAttempts else { return }
+                removeHead(minute)
             }
         }
+    }
+
+    /// Removes the written minute, unless a fuller version of it replaced it while saving.
+    private func removeHead(_ minute: HeartRateMinute) {
+        guard let head = pending.first, head == minute else { return }
+        pending.removeFirst()
+        failures[minute.syncIdentifier] = nil
+        persist()
+    }
+
+    /// Updates the status unless the user turned writing off, so a background write
+    /// result never flips the toggle back on.
+    private func report(_ newStatus: Status) {
+        guard isOn else { return }
+        status = newStatus
+    }
+
+    private var isFailed: Bool {
+        if case .failed = status { return true }
+        return false
     }
 }

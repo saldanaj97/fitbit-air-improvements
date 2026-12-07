@@ -1,7 +1,7 @@
 import Foundation
 
 /// One calendar minute of heart rate readings, reduced to a single sample.
-public struct HeartRateMinute: Equatable, Sendable {
+public struct HeartRateMinute: Equatable, Codable, Sendable {
     /// Start of the calendar minute (UTC, whole minutes since 1970).
     public let minuteStart: Date
     public let firstReading: Date

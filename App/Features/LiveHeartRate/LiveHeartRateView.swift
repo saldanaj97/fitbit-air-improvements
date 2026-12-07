@@ -2,9 +2,11 @@ import FerryBLE
 import SwiftUI
 
 struct LiveHeartRateView: View {
-    @State private var monitor = HeartRateMonitor()
-    @State private var health = HealthSync()
+    @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+
+    private var monitor: HeartRateMonitor { model.monitor }
+    private var health: HealthSync { model.health }
 
     var body: some View {
         NavigationStack {
@@ -31,12 +33,7 @@ struct LiveHeartRateView: View {
                 }
 
                 Button(isRunning ? "Stop" : "Connect to band") {
-                    if isRunning {
-                        health.flush()
-                        monitor.stop()
-                    } else {
-                        monitor.start()
-                    }
+                    if isRunning { model.disconnect() } else { model.connect() }
                 }
                 .buttonStyle(.borderedProminent)
 
@@ -55,13 +52,12 @@ struct LiveHeartRateView: View {
             }
             .padding()
             .navigationTitle("Ferry")
-            .onChange(of: monitor.sampleCount) {
-                if let latest = monitor.latest, let at = monitor.latestAt {
-                    health.record(latest, at: at)
-                }
-            }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { health.checkpoint() }
+                switch phase {
+                case .background: health.checkpoint()
+                case .active: health.retryPending()
+                default: break
+                }
             }
         }
     }
@@ -78,14 +74,18 @@ struct LiveHeartRateView: View {
         case .off: "Off. Readings are shown but not saved."
         case .unavailable: "Apple Health is not available on this device."
         case .denied: "Ferry can't write heart rate. Allow it in Settings > Health > Data Access & Devices > Ferry."
-        case let .failed(message): "A write failed: \(message). That minute was skipped."
+        case let .failed(message): "A write failed: \(message). Ferry will retry."
         case .writing:
             if let last = health.lastWritten {
-                "Saved \(health.minutesWritten) minute(s). Last: \(Int(last.averageBPM.rounded())) BPM avg of \(last.readingCount) readings."
+                "Saved \(health.minutesWritten) minute(s) this session. Last: \(Int(last.averageBPM.rounded())) BPM avg of \(last.readingCount) readings.\(pendingText)"
             } else {
                 "On. Saves one averaged reading per minute."
             }
         }
+    }
+
+    private var pendingText: String {
+        health.pendingCount > 0 ? " \(health.pendingCount) waiting." : ""
     }
 
     private var statusText: String {
@@ -103,4 +103,5 @@ struct LiveHeartRateView: View {
 
 #Preview {
     LiveHeartRateView()
+        .environment(AppModel())
 }

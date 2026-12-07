@@ -6,6 +6,10 @@ import Observation
 ///
 /// Uses `retrieveConnectedPeripherals` first, so a band that Google Health already
 /// holds a connection to is reused without scanning or re-pairing.
+///
+/// With a restore identifier and the `bluetooth-central` background mode, iOS keeps
+/// delivering notifications in the background and relaunches the app to restore the
+/// connection if it was terminated for memory.
 @MainActor
 @Observable
 public final class HeartRateMonitor: NSObject {
@@ -24,11 +28,16 @@ public final class HeartRateMonitor: NSObject {
     public private(set) var latestAt: Date?
     public private(set) var sampleCount = 0
 
+    /// Called on the main actor for every decoded reading, including in the background.
+    @ObservationIgnored public var onMeasurement: (@MainActor (HeartRateMeasurement, Date) -> Void)?
+
+    @ObservationIgnored private let restoreIdentifier: String?
     @ObservationIgnored private var central: CBCentralManager?
     @ObservationIgnored private var peripheral: CBPeripheral?
     @ObservationIgnored private var wantsStart = false
 
-    override public init() {
+    public init(restoreIdentifier: String? = nil) {
+        self.restoreIdentifier = restoreIdentifier
         super.init()
     }
 
@@ -38,7 +47,9 @@ public final class HeartRateMonitor: NSObject {
             if central.state == .poweredOn { findBand() }
         } else {
             // Main queue, so delegate callbacks arrive on the main actor.
-            central = CBCentralManager(delegate: self, queue: .main)
+            var options: [String: Any] = [:]
+            if let restoreIdentifier { options[CBCentralManagerOptionRestoreIdentifierKey] = restoreIdentifier }
+            central = CBCentralManager(delegate: self, queue: .main, options: options)
         }
     }
 
@@ -52,12 +63,27 @@ public final class HeartRateMonitor: NSObject {
 
     private func findBand() {
         guard let central else { return }
+        if let peripheral {
+            // Restored by iOS, or reconnecting to the band we already had.
+            resume(peripheral)
+            return
+        }
         let connected = central.retrieveConnectedPeripherals(withServices: BandUUIDs.bandServices)
         if let band = connected.first {
             connect(band)
         } else {
             state = .searching
             central.scanForPeripherals(withServices: [BandUUIDs.heartRateService])
+        }
+    }
+
+    private func resume(_ band: CBPeripheral) {
+        band.delegate = self
+        if band.state == .connected {
+            state = .connected(name: band.name ?? "Band")
+            band.discoverServices([BandUUIDs.heartRateService])
+        } else {
+            connect(band)
         }
     }
 
@@ -71,9 +97,12 @@ public final class HeartRateMonitor: NSObject {
 
     private func handle(_ value: Data) {
         do {
-            latest = try HeartRateMeasurement(data: value)
-            latestAt = .now
+            let measurement = try HeartRateMeasurement(data: value)
+            let now = Date.now
+            latest = measurement
+            latestAt = now
             sampleCount += 1
+            onMeasurement?(measurement, now)
             if let peripheral { state = .streaming(name: peripheral.name ?? "Band") }
         } catch {
             state = .failed("Could not decode heart rate: \(error)")
@@ -82,6 +111,20 @@ public final class HeartRateMonitor: NSObject {
 }
 
 extension HeartRateMonitor: CBCentralManagerDelegate {
+    nonisolated public func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        // Safe: the central's queue is the main queue, so this callback already runs there.
+        nonisolated(unsafe) let restored = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral])?.first
+        MainActor.assumeIsolated {
+            // iOS relaunched the app for a connection it was keeping for us; pick it back up
+            // once Bluetooth reports powered on.
+            wantsStart = true
+            if let restored {
+                peripheral = restored
+                restored.delegate = self
+            }
+        }
+    }
+
     nonisolated public func centralManagerDidUpdateState(_ central: CBCentralManager) {
         let state = central.state
         MainActor.assumeIsolated {
@@ -117,7 +160,20 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
         error: Error?
     ) {
         let message = error?.localizedDescription ?? "unknown error"
-        MainActor.assumeIsolated { state = .failed("Connection failed: \(message)") }
+        MainActor.assumeIsolated {
+            self.peripheral = nil
+            guard wantsStart else {
+                state = .failed("Connection failed: \(message)")
+                return
+            }
+            // Back off instead of retrying in a tight loop, then look for the band afresh.
+            state = .failed("Connection failed: \(message). Retrying in 5 seconds…")
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, self.wantsStart, self.peripheral == nil else { return }
+                self.findBand()
+            }
+        }
     }
 
     nonisolated public func centralManager(
@@ -126,9 +182,14 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
         error: Error?
     ) {
         MainActor.assumeIsolated {
-            self.peripheral = nil
-            // Reconnect while the user still wants a stream.
-            if wantsStart { findBand() } else { state = .idle }
+            if wantsStart {
+                // A pending connect never times out, and iOS completes it in the background
+                // when the band comes back in range.
+                connect(peripheral)
+            } else {
+                self.peripheral = nil
+                state = .idle
+            }
         }
     }
 }
