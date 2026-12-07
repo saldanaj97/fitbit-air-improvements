@@ -4,7 +4,7 @@ Ferry is an exploratory iOS app to find out whether a native iOS app can read da
 
 ## Status
 
-Early prototype. Phase 1 streams live heart rate from the band's standard Bluetooth Heart Rate Service (0x180D), which works while "Share heart rate" is on in Google Health. Nothing is written to Apple Health yet, and there is no commitment to build a full replacement app. Prior art and protocol notes are in [docs/research-notes.md](docs/research-notes.md).
+Early prototype. Phase 1 streams live heart rate from the band's standard Bluetooth Heart Rate Service (0x180D), which works while "Share heart rate" is on in Google Health. Phase 2 writes one averaged heart rate sample per minute to Apple Health. There is no commitment to build a full replacement app. Prior art and protocol notes are in [docs/research-notes.md](docs/research-notes.md).
 
 ## Goals
 
@@ -25,7 +25,7 @@ Early prototype. Phase 1 streams live heart rate from the band's standard Blueto
 - [x] 1. Retrieve and validate one live sensor reading directly from the wearable (live heart rate over 0x180D, 2026-12-07)
 - [ ] 2. Document the device's GATT services and the observed protocol
 - [ ] 3. Access historical data
-- [ ] 4. Write readings to HealthKit
+- [x] 4. Write readings to HealthKit (per-minute heart rate, verified in the Health app 2026-12-07)
 - [ ] 5. Evaluate background sync, timestamps and duplicate prevention
 
 ## Open questions

@@ -173,6 +173,7 @@ New open questions:
   - Observed flags: sensor contact reported as not supported, and no RR intervals in the samples seen. Energy expended not seen.
   - Not yet checked: whether Ferry found the band through `retrieveConnectedPeripherals` or by scanning, and whether Google Health was running at the time.
 - Can Apple Health writes reasonably avoid double counting if Google Health also writes to Apple Health? Nothing found either way; not researched.
+  - Confirmed 2026-12-07: Google Health is a heart rate source in Apple Health on the same iPhone, alongside Ferry. Ferry's per-minute samples appear in Health. Whether the two overlap minute for minute after Google Health syncs is not yet checked. Apple Health's source priority order decides which one its summaries use.
 - How long does a fetched key stay valid, and what happens after Google Health rotates it?
 - Is the Air protocol stable across firmware? Every finding above is from one or two devices and one firmware family.
 
