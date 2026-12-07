@@ -23,10 +23,19 @@ public final class HeartRateMonitor: NSObject {
         case failed(String)
     }
 
-    public private(set) var state: State = .idle
+    public private(set) var state: State = .idle {
+        didSet {
+            // Streaming re-sets the state on every sample; log only real changes.
+            if state != oldValue { onEvent?(Self.describe(state)) }
+        }
+    }
+
     public private(set) var latest: HeartRateMeasurement?
     public private(set) var latestAt: Date?
     public private(set) var sampleCount = 0
+
+    /// Called with a short description of each connection event, for the connection log.
+    @ObservationIgnored public var onEvent: (@MainActor (String) -> Void)?
 
     /// Called on the main actor for every decoded reading, including in the background.
     @ObservationIgnored public var onMeasurement: (@MainActor (HeartRateMeasurement, Date) -> Void)?
@@ -59,6 +68,18 @@ public final class HeartRateMonitor: NSObject {
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
         peripheral = nil
         state = .idle
+    }
+
+    static func describe(_ state: State) -> String {
+        switch state {
+        case .idle: "Stopped"
+        case let .bluetoothUnavailable(reason): reason
+        case .searching: "Searching for the band"
+        case let .connecting(name): "Connecting to \(name)"
+        case let .connected(name): "Connected to \(name)"
+        case let .streaming(name): "Streaming from \(name)"
+        case let .failed(message): message
+        }
     }
 
     private func findBand() {
@@ -118,6 +139,11 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
             // iOS relaunched the app for a connection it was keeping for us; pick it back up
             // once Bluetooth reports powered on.
             wantsStart = true
+            onEvent?(
+                restored == nil
+                    ? "Relaunched by iOS (no band to restore)"
+                    : "Relaunched by iOS to restore the band connection"
+            )
             if let restored {
                 peripheral = restored
                 restored.delegate = self
@@ -181,7 +207,9 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
         didDisconnectPeripheral peripheral: CBPeripheral,
         error: Error?
     ) {
+        let reason = error?.localizedDescription ?? "no error"
         MainActor.assumeIsolated {
+            onEvent?("Disconnected (\(reason))")
             if wantsStart {
                 // A pending connect never times out, and iOS completes it in the background
                 // when the band comes back in range.
