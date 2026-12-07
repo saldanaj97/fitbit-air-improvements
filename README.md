@@ -47,7 +47,8 @@ App/                     SwiftUI app target
   Features/LiveHeartRate/
 Packages/FerryKit/       Local Swift package with the app's logic
   Sources/FerryBLE/      Band discovery, connection, heart-rate parser
-  Tests/FerryBLETests/
+  Sources/FerryHealth/   Per-minute averaging and Apple Health writes
+  Tests/
 Configs/                 Shared xcconfig; Local.xcconfig (gitignored) holds your signing team
 docs/                    Research notes
 ```

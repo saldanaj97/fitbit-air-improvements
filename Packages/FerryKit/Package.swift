@@ -6,9 +6,12 @@ let package = Package(
     platforms: [.iOS(.v27), .macOS(.v27)],
     products: [
         .library(name: "FerryBLE", targets: ["FerryBLE"]),
+        .library(name: "FerryHealth", targets: ["FerryHealth"]),
     ],
     targets: [
         .target(name: "FerryBLE"),
         .testTarget(name: "FerryBLETests", dependencies: ["FerryBLE"]),
+        .target(name: "FerryHealth"),
+        .testTarget(name: "FerryHealthTests", dependencies: ["FerryHealth"]),
     ]
 )

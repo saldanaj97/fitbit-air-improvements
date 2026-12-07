@@ -3,6 +3,8 @@ import SwiftUI
 
 struct LiveHeartRateView: View {
     @State private var monitor = HeartRateMonitor()
+    @State private var health = HealthSync()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -29,12 +31,38 @@ struct LiveHeartRateView: View {
                 }
 
                 Button(isRunning ? "Stop" : "Connect to band") {
-                    isRunning ? monitor.stop() : monitor.start()
+                    if isRunning {
+                        health.flush()
+                        monitor.stop()
+                    } else {
+                        monitor.start()
+                    }
                 }
                 .buttonStyle(.borderedProminent)
+
+                Divider()
+
+                Toggle("Write to Apple Health", isOn: Binding(
+                    get: { health.isOn },
+                    set: { on in
+                        if on { Task { await health.enable() } } else { health.disable() }
+                    }
+                ))
+                Text(healthText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding()
             .navigationTitle("Ferry")
+            .onChange(of: monitor.sampleCount) {
+                if let latest = monitor.latest, let at = monitor.latestAt {
+                    health.record(latest, at: at)
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { health.checkpoint() }
+            }
         }
     }
 
@@ -42,6 +70,21 @@ struct LiveHeartRateView: View {
         switch monitor.state {
         case .idle, .failed, .bluetoothUnavailable: false
         default: true
+        }
+    }
+
+    private var healthText: String {
+        switch health.status {
+        case .off: "Off. Readings are shown but not saved."
+        case .unavailable: "Apple Health is not available on this device."
+        case .denied: "Ferry can't write heart rate. Allow it in Settings > Health > Data Access & Devices > Ferry."
+        case let .failed(message): "A write failed: \(message). That minute was skipped."
+        case .writing:
+            if let last = health.lastWritten {
+                "Saved \(health.minutesWritten) minute(s). Last: \(Int(last.averageBPM.rounded())) BPM avg of \(last.readingCount) readings."
+            } else {
+                "On. Saves one averaged reading per minute."
+            }
         }
     }
 
