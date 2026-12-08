@@ -21,6 +21,9 @@ struct ConnectionLogView: View {
                                 + "and a \"Relaunched by iOS\" entry appears here."
                         )
                     }
+                    Section {
+                        NavigationLink("GATT survey") { GATTSurveyView() }
+                    }
                 #endif
 
                 Section("Events, newest first") {
