@@ -190,7 +190,9 @@ extension GATTSurvey: CBCentralManagerDelegate {
         error: Error?
     ) {
         let message = error?.localizedDescription ?? "unknown error"
-        MainActor.assumeIsolated { if isRunning { fail("Connection failed: \(message)") } }
+        MainActor.assumeIsolated {
+            if isRunning, peripheral === self.peripheral { fail("Connection failed: \(message)") }
+        }
     }
 
     public nonisolated func centralManager(
@@ -199,7 +201,10 @@ extension GATTSurvey: CBCentralManagerDelegate {
         error: Error?
     ) {
         let message = error?.localizedDescription ?? "no error"
-        MainActor.assumeIsolated { if isRunning { fail("Disconnected during the survey (\(message))") } }
+        MainActor.assumeIsolated {
+            // A late callback for a connection an earlier run cancelled is not this run's failure.
+            if isRunning, peripheral === self.peripheral { fail("Disconnected during the survey (\(message))") }
+        }
     }
 }
 
