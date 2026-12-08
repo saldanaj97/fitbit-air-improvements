@@ -5,6 +5,7 @@ import SwiftUI
 struct LiveHeartRateView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showLog = false
 
     private var monitor: HeartRateMonitor { model.monitor }
     private var health: HealthSync { model.health }
@@ -53,6 +54,12 @@ struct LiveHeartRateView: View {
             }
             .padding()
             .navigationTitle("Ferry")
+            .toolbar {
+                Button("Log", systemImage: "list.bullet.rectangle") { showLog = true }
+            }
+            .sheet(isPresented: $showLog) {
+                ConnectionLogView()
+            }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .background: health.checkpoint()
