@@ -10,6 +10,10 @@ import Observation
 /// With a restore identifier and the `bluetooth-central` background mode, iOS keeps
 /// delivering notifications in the background and relaunches the app to restore the
 /// connection if it was terminated for memory.
+///
+/// Whatever path finds a peripheral (state restoration, already connected, or scan), Ferry
+/// confirms it exposes the band's tracker service before subscribing to heart rate, and
+/// disconnects from anything else.
 @MainActor
 @Observable
 public final class HeartRateMonitor: NSObject {
@@ -44,6 +48,15 @@ public final class HeartRateMonitor: NSObject {
     @ObservationIgnored private var central: CBCentralManager?
     @ObservationIgnored private var peripheral: CBPeripheral?
     @ObservationIgnored private var wantsStart = false
+    /// Peripherals that turned out not to be the band, skipped until `stop()`.
+    @ObservationIgnored private var rejected: Set<UUID> = []
+    /// The peripheral whose tracker service was confirmed. Readings from anything else are
+    /// dropped: a restored peripheral can still have notifications on from the last launch.
+    @ObservationIgnored private var confirmed: UUID?
+
+    /// Shown until the tracker service confirms the band. Another device's name can embed
+    /// its serial number, and connection states go to the connection log.
+    private static let unconfirmedName = "Band"
 
     public init(restoreIdentifier: String? = nil) {
         self.restoreIdentifier = restoreIdentifier
@@ -64,6 +77,8 @@ public final class HeartRateMonitor: NSObject {
 
     public func stop() {
         wantsStart = false
+        rejected = []
+        confirmed = nil
         central?.stopScan()
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
         peripheral = nil
@@ -90,7 +105,7 @@ public final class HeartRateMonitor: NSObject {
             return
         }
         let connected = central.retrieveConnectedPeripherals(withServices: BandUUIDs.bandServices)
-        if let band = connected.first {
+        if let band = connected.first(where: { !rejected.contains($0.identifier) }) {
             onEvent?("Found the band already connected (by Google Health or iOS)")
             connect(band)
         } else {
@@ -102,8 +117,8 @@ public final class HeartRateMonitor: NSObject {
     private func resume(_ band: CBPeripheral) {
         band.delegate = self
         if band.state == .connected {
-            state = .connected(name: band.name ?? "Band")
-            band.discoverServices([BandUUIDs.heartRateService])
+            state = .connected(name: Self.unconfirmedName)
+            verify(band)
         } else {
             connect(band)
         }
@@ -113,8 +128,26 @@ public final class HeartRateMonitor: NSObject {
         central?.stopScan()
         peripheral = band
         band.delegate = self
-        state = .connecting(name: band.name ?? "Band")
+        state = .connecting(name: Self.unconfirmedName)
         central?.connect(band)
+    }
+
+    /// Discovers the tracker service alongside Heart Rate, to confirm the peripheral is the
+    /// band. Discovery only: nothing on the tracker service is read, written or subscribed to.
+    private func verify(_ band: CBPeripheral) {
+        confirmed = nil
+        band.discoverServices([BandUUIDs.heartRateService, BandUUIDs.trackerService])
+    }
+
+    /// Drops a peripheral that is not the band and goes back to looking for the band.
+    private func reject(_ other: CBPeripheral) {
+        // Never log the name: other devices' names can embed a serial number.
+        onEvent?("Not the band (<no name>), disconnecting")
+        rejected.insert(other.identifier)
+        // Clear first, so the disconnect callback doesn't reconnect to it.
+        if peripheral?.identifier == other.identifier { peripheral = nil }
+        central?.cancelPeripheralConnection(other)
+        if wantsStart { findBand() }
     }
 
     private func handle(_ value: Data) {
@@ -172,6 +205,7 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
         rssi RSSI: NSNumber
     ) {
         MainActor.assumeIsolated {
+            guard !rejected.contains(peripheral.identifier) else { return }
             onEvent?("Found the band by scanning")
             connect(peripheral)
         }
@@ -179,8 +213,8 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
 
     public nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         MainActor.assumeIsolated {
-            state = .connected(name: peripheral.name ?? "Band")
-            peripheral.discoverServices([BandUUIDs.heartRateService])
+            state = .connected(name: Self.unconfirmedName)
+            verify(peripheral)
         }
     }
 
@@ -213,6 +247,8 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
     ) {
         let reason = error?.localizedDescription ?? "no error"
         MainActor.assumeIsolated {
+            // A peripheral Ferry rejected, or one it has already let go of: nothing to resume.
+            guard peripheral.identifier == self.peripheral?.identifier else { return }
             onEvent?("Disconnected (\(reason))")
             if wantsStart {
                 // A pending connect never times out, and iOS completes it in the background
@@ -228,8 +264,26 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
 
 extension HeartRateMonitor: CBPeripheralDelegate {
     public nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        let failure = error?.localizedDescription
         MainActor.assumeIsolated {
-            guard let service = peripheral.services?.first(where: { $0.uuid == BandUUIDs.heartRateService }) else {
+            // Late results for a peripheral Ferry has stopped or rejected.
+            guard peripheral.identifier == self.peripheral?.identifier else { return }
+            // A failed discovery says nothing about identity; don't reject the band over it.
+            if let failure {
+                state = .failed("Service discovery failed: \(failure)")
+                return
+            }
+            guard let services = peripheral.services else {
+                state = .failed("Service discovery returned no services")
+                return
+            }
+            guard services.contains(where: { $0.uuid == BandUUIDs.trackerService }) else {
+                reject(peripheral)
+                return
+            }
+            confirmed = peripheral.identifier
+            onEvent?("Confirmed the band (tracker service present)")
+            guard let service = services.first(where: { $0.uuid == BandUUIDs.heartRateService }) else {
                 state = .failed("Band exposes no Heart Rate Service. Is \"Share heart rate\" on in Google Health?")
                 return
             }
@@ -259,6 +313,10 @@ extension HeartRateMonitor: CBPeripheralDelegate {
         error: Error?
     ) {
         guard characteristic.uuid == BandUUIDs.heartRateMeasurement, let value = characteristic.value else { return }
-        MainActor.assumeIsolated { handle(value) }
+        let source = peripheral.identifier
+        MainActor.assumeIsolated {
+            guard source == confirmed else { return }
+            handle(value)
+        }
     }
 }
