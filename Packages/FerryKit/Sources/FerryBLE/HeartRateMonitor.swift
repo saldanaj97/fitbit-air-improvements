@@ -142,7 +142,7 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
             wantsStart = true
             onEvent?(
                 restored == nil
-                    ? "Relaunched by iOS (no band to restore)"
+                    ? "Relaunched by iOS to resume the search for the band"
                     : "Relaunched by iOS to restore the band connection"
             )
             if let restored {
