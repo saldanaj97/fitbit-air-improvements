@@ -125,16 +125,19 @@ A passive scan from a MacBook Pro: a throwaway Core Bluetooth command-line tool 
 
 | Run | Phone state | Packets from the band | Advertised |
 |---|---|---|---|
-| 1 (30 s) | Locked, Ferry not in foreground; band link state not checked | 12 | `180D`, `FD62`; service data keyed `180A` |
+| 1 (30 s) | Locked, Ferry not in foreground; link state not checked | 12 | `180D`, `FD62`; service data keyed `180A` |
 | 2 (30 s) | Ferry streaming HR over the band's link the whole time (screenshot confirmed) | 4 | `FD62` only; service data keyed `180A` |
 | 3 (45 s) | Phone Bluetooth off (Settings) | 430 (411 with `FD62`, 19 with `180D`) | `180D`, `FD62`; service data keyed `180A` |
+| 4 (15 s) | Google Health just opened in the foreground, Ferry not running | 4 | `180D` only |
+| 5 (10 s) | Same, while Ferry launched | 3 | `180D` only |
+| 6 (12 s) | Google Health killed, Ferry streaming then stopped; the link stayed up (Ferry found it connected right after) | 0 | nothing |
 
 What this settles:
 
-- **The band advertises `FD62` (16-bit) with the name "Google Fitbit Air".** It also carries service data under the `180A` (Device Information) key. All packets were connectable; none had manufacturer data.
-- **It keeps advertising while connected**, at a much lower rate (about 0.13 packets/s seen vs. about 9.5/s with no link), and in the connected run only the `FD62` set appeared.
-- **It advertises Heart Rate `180D` when it has no link to the phone.** This fits the band offering itself to Bluetooth HR equipment. Whether `180D` is only absent while connected, or just rarer, is not settled by one 30 s run.
-- So Pebble's `0xFD62` is the advertised UUID, and `ABBAFF00` is the GATT service. A scan should filter on `FD62` (or `180D`); service discovery should look for `ABBAFF00`.
+- **The band advertises `FD62` (16-bit) with the name "Google Fitbit Air".** It also advertises Heart Rate `180D`, and carries service data under the `180A` (Device Information) key. All packets were connectable; none had manufacturer data.
+- **It keeps advertising while the phone holds a link, but slowly and not always both UUIDs.** About 0.1–0.3 packets/s were seen while linked vs. about 9.5/s with no link. Which UUID appeared varied: `FD62` only while Ferry streamed HR, `180D` only right after Google Health opened, and none in one 12 s window.
+- Inference, not tested: the band may run two advertising sets (`FD62` for the Google Health channel, `180D` for HR sharing) and slow or pause each depending on what the connected phone is using. The windows were short (10–45 s), so "absent" here may mean "rarer than the window".
+- So Pebble's `0xFD62` is the advertised UUID, and `ABBAFF00` is the GATT service. A scan that must find *this* band should filter on `FD62`, not `180D`: `180D` also matches other HR devices nearby (see Ferry's scan path below).
 - Inference: Core Bluetooth on the Mac merges an advertisement with its scan response, so the variants that list both `180D` and `FD62` are probably merged packets, not a third advertisement set. Which UUID is in the primary advertisement and which in the scan response was not determined.
 
 ### Earlier notes
@@ -229,13 +232,20 @@ Answers to the four existing questions, from current public evidence:
 
 New open questions:
 
-- ~~Is the tracker service `FD62` or `ABBAFF00` on current firmware?~~ **`ABBAFF00` in the GATT table** on 67.20001.253.2 (Ferry survey, 2026-12-09). **The band advertises `FD62`** (and `180D` when not connected to the phone), and keeps advertising `FD62` while connected (passive Mac scan, 2026-12-09; see Device & GATT services). Still open: whether later firmware changes this.
+- ~~Is the tracker service `FD62` or `ABBAFF00` on current firmware?~~ **`ABBAFF00` in the GATT table** on 67.20001.253.2 (Ferry survey, 2026-12-09). **The band advertises `FD62`** and `180D`, fast when unlinked and slowly while the phone holds a link (passive Mac scan, 2026-12-09; see Device & GATT services). Still open: whether later firmware changes this.
 - What do `/sync/dump` and `/exercise/sessions` return (protobuf schema, intraday resolution, sleep, HRV), and does reading them change band state?
 - ~~Does standard 0x180D HR stream to a third-party iOS app on the same iPhone that runs Google Health, while sharing is on?~~ **Answered: yes.** Verified on iOS 2026-12-07 with Ferry on an iPhone 15 Pro, with Google Health installed and paired, and "Share heart rate" on (always visible). Ferry subscribed to 0x2A37 and received about one sample per second.
   - Observed flags: sensor contact reported as not supported, and no RR intervals in the samples seen. Energy expended not seen.
   - **How Ferry finds the band: already connected.** On 2026-12-09, after a force-quit and fresh launch, Ferry logged "Found the band already connected (by Google Health or iOS)": `retrieveConnectedPeripherals` returned the band, so the link was held by Google Health or the OS, not by Ferry. The earlier GATT surveys found it the same way.
   - In that run the band dropped the link about 1 s after Ferry connected (`CBError.peripheralDisconnected`, "The specified device has disconnected from us."). Ferry reconnected at once and was streaming about 3 s after launch. Cause unknown; one observation. Possibly the band or Google Health resetting the link when a new client connects.
   - Google Health was not opened before that launch, but it may have been running in the background from earlier use; not confirmed either way.
+  - **Did not recur in 10 repeat runs (2026-12-09, 16:08–16:11).** Driven from the Mac: `devicectl` to kill and launch apps and to copy `connection-log.json` out of Ferry's container, and AXe to tap Ferry's buttons.
+    - Runs 2–6, Google Health running in the foreground: Ferry stopped, killed and relaunched, then "Connect to band" tapped. Each found the band already connected and was streaming about 1.7 s later. 0 drops.
+    - Runs 7–9, Google Health process killed (`devicectl process terminate`): the link stayed up, and the same path ran. 0 drops.
+    - Runs 10–11, Ferry killed while streaming, then relaunched: iOS state restoration handed Ferry the connected band ("Relaunched by iOS to restore"), streaming within 0.4 s. 0 drops.
+    - Run 1, Google Health force-quit by swipe: no band was connected, so Ferry scanned instead (see the next item). That path never reaches the drop.
+  - Not reproduced exactly: a swipe-up force-quit of Ferry followed by auto-connect at launch. AXe could not open the app switcher on the phone, so Ferry was stopped and killed instead, which also avoids the restore path. The 15:04 drop also came 12 s after a simulated termination and restore relaunch, which may have left a session tearing down. Status: one drop in 11 launches; no pattern; no code change.
+  - **Ferry's scan path picks any Heart Rate device.** In run 1 nothing was connected, so Ferry scanned for `180D` and connected to the first result: a nearby WHOOP strap. It then streamed and wrote that strap's heart rate to Apple Health for about 4 minutes. Fix chosen: scan for `FD62`, which only the band advertises.
 - Can Apple Health writes reasonably avoid double counting if Google Health also writes to Apple Health? Nothing found either way; not researched.
   - Confirmed 2026-12-07: Google Health is a heart rate source in Apple Health on the same iPhone, alongside Ferry. Ferry's per-minute samples appear in Health. Whether the two overlap minute for minute after Google Health syncs is not yet checked. Apple Health's source priority order decides which one its summaries use.
 - How long does a fetched key stay valid, and what happens after Google Health rotates it?
