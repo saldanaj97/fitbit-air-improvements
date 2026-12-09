@@ -266,6 +266,8 @@ extension HeartRateMonitor: CBPeripheralDelegate {
     public nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         let failure = error?.localizedDescription
         MainActor.assumeIsolated {
+            // Late results for a peripheral Ferry has stopped or rejected.
+            guard peripheral.identifier == self.peripheral?.identifier else { return }
             // A failed discovery says nothing about identity; don't reject the band over it.
             if let failure {
                 state = .failed("Service discovery failed: \(failure)")
