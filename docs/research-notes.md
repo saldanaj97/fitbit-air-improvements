@@ -114,10 +114,28 @@ Core Bluetooth hides GAP (0x1800) and GATT (0x1801) from apps, so iOS lists six 
 
 What this settles:
 
-- **Tracker service on this firmware: `ABBAFF00`.** It is in the GATT table; `FD62` is not. Whether the band advertises `FD62` is still open: the survey took the `retrieveConnectedPeripherals` path, and only the scan path records advertised UUIDs.
+- **Tracker service on this firmware: `ABBAFF00`.** It is in the GATT table; `FD62` is not. `FD62` is an *advertised* UUID only; see the advertisement scan below.
 - **No Battery Service, no 2A38 or 2A39.** Heart Rate has only the measurement characteristic.
 - **`ABBAFD01` decoded (inference: assumes little-endian 16-bit fields in the order fitbit_air lists, interval, latency, timeout, MTU, then a mode byte):** interval 120 × 1.25 ms = 150 ms, latency 3, supervision timeout 400 × 10 ms = 4 s, MTU 247, mode 2. Interval and MTU match fitbit_air's Android measurement.
 - **`4EEE1C00`** has seven characteristics, five of them notify or indicate, which matches fitbit_air's description.
+
+### First-hand: advertisement scan from a Mac (2026-12-09)
+
+A passive scan from a MacBook Pro: a throwaway Core Bluetooth command-line tool (not in the repo) scanned with no service filter and duplicates allowed, and printed only the local name, advertised service UUIDs, service-data *keys*, the connectable flag and whether manufacturer data was present. It never connected or read. No addresses, RSSI, service-data values or manufacturer data were recorded. Same band and phone as the survey above (firmware `67.20001.253.2`); only one "Google Fitbit Air" was in range.
+
+| Run | Phone state | Packets from the band | Advertised |
+|---|---|---|---|
+| 1 (30 s) | Locked, Ferry not in foreground; band link state not checked | 12 | `180D`, `FD62`; service data keyed `180A` |
+| 2 (30 s) | Ferry streaming HR over the band's link the whole time (screenshot confirmed) | 4 | `FD62` only; service data keyed `180A` |
+| 3 (45 s) | Phone Bluetooth off (Settings) | 430 (411 with `FD62`, 19 with `180D`) | `180D`, `FD62`; service data keyed `180A` |
+
+What this settles:
+
+- **The band advertises `FD62` (16-bit) with the name "Google Fitbit Air".** It also carries service data under the `180A` (Device Information) key. All packets were connectable; none had manufacturer data.
+- **It keeps advertising while connected**, at a much lower rate (about 0.13 packets/s seen vs. about 9.5/s with no link), and in the connected run only the `FD62` set appeared.
+- **It advertises Heart Rate `180D` when it has no link to the phone.** This fits the band offering itself to Bluetooth HR equipment. Whether `180D` is only absent while connected, or just rarer, is not settled by one 30 s run.
+- So Pebble's `0xFD62` is the advertised UUID, and `ABBAFF00` is the GATT service. A scan should filter on `FD62` (or `180D`); service discovery should look for `ABBAFF00`.
+- Inference: Core Bluetooth on the Mac merges an advertisement with its scan response, so the variants that list both `180D` and `FD62` are probably merged packets, not a third advertisement set. Which UUID is in the primary advertisement and which in the scan response was not determined.
 
 ### Earlier notes
 
@@ -137,7 +155,7 @@ Labels: **first-hand** means confirmed by the survey above; **third-party** mean
   - Lists `ABBAFF00` as "the original, but now deprecated" service and `FD62` as "the shiny new, 16-bit" service, with the same `ABBAFF01`/`ABBAFF02` characteristics.
   - Also lists `ABBAFC00` (preferred connection configuration and mode, plus a general-purpose command characteristic) and `ABBAFD03` (bond secure).
   - This is reference code, not Air firmware. The survey found `ABBAFD03` on the band but no `ABBAFC00` service.
-- **FD62 vs ABBAFF00, mostly resolved.** Pebble's README gives the Air's tracker service as `0xFD62`. fitbit_air's dump, AirBuzz's working iOS code and Ferry's survey (*first-hand*, firmware 67.20001.253.2) all find `ABBAFF00` in the GATT table, and no `FD62` service. Pebble may be quoting an advertised UUID or Golden Gate's reference table; the advertisement is unchecked. Code should still look for both, in case newer firmware switches.
+- **FD62 vs ABBAFF00, mostly resolved.** Pebble's README gives the Air's tracker service as `0xFD62`. fitbit_air's dump, AirBuzz's working iOS code and Ferry's survey (*first-hand*, firmware 67.20001.253.2) all find `ABBAFF00` in the GATT table, and no `FD62` service. **Resolved 2026-12-09:** `FD62` is what the band advertises (Mac scan above), so Pebble was quoting the advertisement. Code should still accept both, in case newer firmware moves the GATT service to `FD62`.
 - **Live link parameters, from one Android measurement:** encrypted=true, MTU 247, interval 150 ms (research.md). *Third-party*; MTU and interval are consistent with the `ABBAFD01` value read first-hand on iOS.
 - **Heart rate over standard 0x180D** (*first-hand* on iOS for streaming; see Open questions):
   - Notifications arrive only while Google Health's "Share heart rate" session is active. Before that, subscribing succeeds but no data comes.
@@ -211,7 +229,7 @@ Answers to the four existing questions, from current public evidence:
 
 New open questions:
 
-- ~~Is the tracker service `FD62` or `ABBAFF00` on current firmware?~~ **`ABBAFF00` in the GATT table** on 67.20001.253.2 (Ferry survey, 2026-12-09). Still open: whether the band advertises `FD62`, and whether later firmware changes this.
+- ~~Is the tracker service `FD62` or `ABBAFF00` on current firmware?~~ **`ABBAFF00` in the GATT table** on 67.20001.253.2 (Ferry survey, 2026-12-09). **The band advertises `FD62`** (and `180D` when not connected to the phone), and keeps advertising `FD62` while connected (passive Mac scan, 2026-12-09; see Device & GATT services). Still open: whether later firmware changes this.
 - What do `/sync/dump` and `/exercise/sessions` return (protobuf schema, intraday resolution, sleep, HRV), and does reading them change band state?
 - ~~Does standard 0x180D HR stream to a third-party iOS app on the same iPhone that runs Google Health, while sharing is on?~~ **Answered: yes.** Verified on iOS 2026-12-07 with Ferry on an iPhone 15 Pro, with Google Health installed and paired, and "Share heart rate" on (always visible). Ferry subscribed to 0x2A37 and received about one sample per second.
   - Observed flags: sensor contact reported as not supported, and no RR intervals in the samples seen. Energy expended not seen.
