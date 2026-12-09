@@ -77,32 +77,76 @@ Redact device serials, MAC addresses and personal health data before adding anyt
 
 ## Device & GATT services
 
-All of the following is Fitbit Air, from fitbit_air's GATT dump on firmware 67.20001.253.2 (research.md) unless noted.
+### First-hand: Ferry GATT survey on iOS (2026-12-09)
 
-- **Device Information.** Model `67`, manufacturer `Fitbit`. There are eight GATT services in all.
-- **Services seen:**
-  - GAP and GATT
+Ferry's read-only survey (Debug build, Log → GATT survey) on an iPhone 15 Pro with Google Health installed and paired, firmware `67.20001.253.2`. It discovered every service and characteristic, read only model, firmware and link-status fields, and never wrote or subscribed. Serial Number and System ID were not read. The survey found the band already connected through `retrieveConnectedPeripherals`, so the advertisement was not captured.
+
+Core Bluetooth hides GAP (0x1800) and GATT (0x1801) from apps, so iOS lists six services. With those two added, this matches fitbit_air's count of eight.
+
+| Service | Characteristic | Properties | Value read |
+|---|---|---|---|
+| Device Information `180A` | `2A29` Manufacturer Name | read | `Fitbit` |
+| | `2A24` Model Number | read | `67` |
+| | `2A25` Serial Number | read | not read (identifying) |
+| | `2A27` Hardware Revision | read | empty |
+| | `2A26` Firmware Revision | read | `67.20001.253.2` |
+| | `2A28` Software Revision | read | empty |
+| | `2A23` System ID | read | not read (identifying) |
+| | `2A2A` IEEE 11073 regulatory data | read | not read |
+| | `2A50` PnP ID | read | all zeros (7 bytes) |
+| `ABBAFD00-E56A-484C-B832-8B17CF6CBFE8` link status | `ABBAFD01` connection configuration | read, notify | `78 00 03 00 90 01 F7 00 02` |
+| | `ABBAFD02` connection status | read, notify | `03 00 00 00 00 00 00` |
+| | `ABBAFD03` (bond secure in Golden Gate's table) | read | not read |
+| `ABBAFF00-E56A-484C-B832-8B17CF6CBFE8` Golden Gate tracker | `ABBAFF01` phone to band | write without response | — |
+| | `ABBAFF02` band to phone | notify | — |
+| `AC2F0045-8182-4BE5-91E0-2992E6B40EBB` GATT-cache confirmation | `AC2F0145-…` | read | not read |
+| | `AC2F2845-…` | write | — |
+| Heart Rate `180D` | `2A37` Heart Rate Measurement | notify | — |
+| `4EEE1C00-4133-479B-8663-02C84BDC14BE` unclassified | `4EEE1C01` | notify, indicate | — |
+| | `4EEE1C02` | write without response, write | — |
+| | `4EEE1C03` | read | not read |
+| | `4EEE1C04` | indicate | — |
+| | `4EEE1C05` | notify | — |
+| | `4EEE1C06` | read, write, notify | not read |
+| | `4EEE1C07` | read, write, indicate | not read |
+
+(`…` stands for the rest of the service's base UUID.)
+
+What this settles:
+
+- **Tracker service on this firmware: `ABBAFF00`.** It is in the GATT table; `FD62` is not. Whether the band advertises `FD62` is still open: the survey took the `retrieveConnectedPeripherals` path, and only the scan path records advertised UUIDs.
+- **No Battery Service, no 2A38 or 2A39.** Heart Rate has only the measurement characteristic.
+- **`ABBAFD01` decoded (inference: assumes little-endian 16-bit fields in the order fitbit_air lists, interval, latency, timeout, MTU, then a mode byte):** interval 120 × 1.25 ms = 150 ms, latency 3, supervision timeout 400 × 10 ms = 4 s, MTU 247, mode 2. Interval and MTU match fitbit_air's Android measurement.
+- **`4EEE1C00`** has seven characteristics, five of them notify or indicate, which matches fitbit_air's description.
+
+### Earlier notes
+
+Labels: **first-hand** means confirmed by the survey above; **third-party** means from other projects only.
+
+- **Device Information.** Model `67`, manufacturer `Fitbit`. There are eight GATT services in all. *First-hand* (six visible on iOS, plus hidden GAP and GATT); first reported by fitbit_air's dump on firmware 67.20001.253.2 (research.md).
+- **Services seen** (fitbit_air's dump; each one *first-hand* too, except GAP and GATT):
+  - GAP and GATT (*third-party*: hidden by Core Bluetooth)
   - Device Information (0x180A)
-  - `ABBAFD00-E56A-484C-B832-8B17CF6CBFE8`: link status. `ABBAFD01` is the current connection configuration (interval, latency, timeout, MTU, mode). `ABBAFD02` is connection status (bonded and encrypted flags, data-length limits). Both can be read without opening DTLS.
+  - `ABBAFD00-E56A-484C-B832-8B17CF6CBFE8`: link status. `ABBAFD01` is the current connection configuration (interval, latency, timeout, MTU, mode). `ABBAFD02` is connection status (bonded and encrypted flags, data-length limits). Both can be read without opening DTLS. *First-hand* for the readable characteristics; the field meanings are *third-party*.
   - `ABBAFF00-E56A-484C-B832-8B17CF6CBFE8`: the Golden Gate tracker channel. The phone writes `ABBAFF01` (write without response); the band notifies on `ABBAFF02`. Golden Gate's rx/tx labels are reversed relative to AirBuzz's, so these are described by direction here.
   - `AC2F0045-8182-4BE5-91E0-2992E6B40EBB`: Golden Gate GATT-cache confirmation.
   - Heart Rate Service `0x180D` with measurement `0x2A37`.
-  - `4EEE1C00-4133-479B-8663-02C84BDC14BE`: unclassified, with five notify/indicate characteristics. Google Health does not reference it.
-- **Not present:** Battery Service (0x180F), Immediate Alert (0x1802) and Alert Notification (0x1811). Source: https://github.com/ThoreKoritzius/fitbit-air/blob/main/doc/research.md
-- **Golden Gate's reference UUID table** (https://github.com/Google-Health-API/golden-gate/blob/b8a6f2552e12aaf92c1549dc88a41c9b7e73f1aa/platform/apple/apps/host/Source/BluetoothConfiguration%2BDefaults.swift, read 2026-12-05):
+  - `4EEE1C00-4133-479B-8663-02C84BDC14BE`: unclassified, with five notify/indicate characteristics. Google Health does not reference it (*third-party*).
+- **Not present:** Battery Service (0x180F), Immediate Alert (0x1802) and Alert Notification (0x1811). *First-hand.* Source: https://github.com/ThoreKoritzius/fitbit-air/blob/main/doc/research.md
+- **Golden Gate's reference UUID table** (https://github.com/Google-Health-API/golden-gate/blob/b8a6f2552e12aaf92c1549dc88a41c9b7e73f1aa/platform/apple/apps/host/Source/BluetoothConfiguration%2BDefaults.swift, read 2026-12-05). *Third-party.*
   - Lists `ABBAFF00` as "the original, but now deprecated" service and `FD62` as "the shiny new, 16-bit" service, with the same `ABBAFF01`/`ABBAFF02` characteristics.
   - Also lists `ABBAFC00` (preferred connection configuration and mode, plus a general-purpose command characteristic) and `ABBAFD03` (bond secure).
-  - This is reference code, not Air firmware.
-- **Conflict.** Pebble's README gives the Air's tracker service as `0xFD62`. fitbit_air's dump and AirBuzz's working iOS code use `ABBAFF00`. Possibly FD62 is only advertised, or newer firmware differs; this is unresolved. Code should look for both.
-- **Live link parameters, from one Android measurement:** encrypted=true, MTU 247, interval 150 ms (research.md).
-- **Heart rate over standard 0x180D:**
+  - This is reference code, not Air firmware. The survey found `ABBAFD03` on the band but no `ABBAFC00` service.
+- **FD62 vs ABBAFF00, mostly resolved.** Pebble's README gives the Air's tracker service as `0xFD62`. fitbit_air's dump, AirBuzz's working iOS code and Ferry's survey (*first-hand*, firmware 67.20001.253.2) all find `ABBAFF00` in the GATT table, and no `FD62` service. Pebble may be quoting an advertised UUID or Golden Gate's reference table; the advertisement is unchecked. Code should still look for both, in case newer firmware switches.
+- **Live link parameters, from one Android measurement:** encrypted=true, MTU 247, interval 150 ms (research.md). *Third-party*; MTU and interval are consistent with the `ABBAFD01` value read first-hand on iOS.
+- **Heart rate over standard 0x180D** (*first-hand* on iOS for streaming; see Open questions):
   - Notifications arrive only while Google Health's "Share heart rate" session is active. Before that, subscribing succeeds but no data comes.
   - Samples arrive about once a second as standard UINT8/UINT16 BPM. Pebble reports RR intervals in 1/1024 s.
   - No keys or DTLS are needed.
   - Verified on Android by fitbit_air. AyushSagar16 says any BLE central can subscribe. Pebble's table says "Needs sharing turned on" and does not mark it verified on iOS.
   - Google's help page lists the Air among devices that can share HR with Bluetooth Heart Rate Profile equipment and apps. It is enabled per session in Google Health (Connections, then the device, then Share heart rate) and affects battery: https://support.google.com/googlehealth/answer/14236705?hl=en
-- **Phone-side GATT service.** Google Health hosts `16BCFD00-253F-C348-E831-0DB3E334D580` (ANCS-like source, control and data characteristics) on the phone, and the Air connects to it. Another app cannot use it. Source: fitbit_air research.md.
-- **ANCS.** Pebble's Bluetooth trace found that the Air does not subscribe to Apple's ANCS (Pebble README, "What the Air can't do from an iPhone").
+- **Phone-side GATT service** (*third-party*). Google Health hosts `16BCFD00-253F-C348-E831-0DB3E334D580` (ANCS-like source, control and data characteristics) on the phone, and the Air connects to it. Another app cannot use it. Source: fitbit_air research.md.
+- **ANCS** (*third-party*). Pebble's Bluetooth trace found that the Air does not subscribe to Apple's ANCS (Pebble README, "What the Air can't do from an iPhone").
 
 ## Protocol observations
 
@@ -167,11 +211,11 @@ Answers to the four existing questions, from current public evidence:
 
 New open questions:
 
-- Is the tracker service `FD62` or `ABBAFF00` on current firmware, and does it change across firmware versions?
+- ~~Is the tracker service `FD62` or `ABBAFF00` on current firmware?~~ **`ABBAFF00` in the GATT table** on 67.20001.253.2 (Ferry survey, 2026-12-09). Still open: whether the band advertises `FD62`, and whether later firmware changes this.
 - What do `/sync/dump` and `/exercise/sessions` return (protobuf schema, intraday resolution, sleep, HRV), and does reading them change band state?
 - ~~Does standard 0x180D HR stream to a third-party iOS app on the same iPhone that runs Google Health, while sharing is on?~~ **Answered: yes.** Verified on iOS 2026-12-07 with Ferry on an iPhone 15 Pro, with Google Health installed and paired, and "Share heart rate" on (always visible). Ferry subscribed to 0x2A37 and received about one sample per second.
   - Observed flags: sensor contact reported as not supported, and no RR intervals in the samples seen. Energy expended not seen.
-  - Not yet checked: whether Ferry found the band through `retrieveConnectedPeripherals` or by scanning, and whether Google Health was running at the time.
+  - Not yet checked: whether Ferry found the band through `retrieveConnectedPeripherals` or by scanning, and whether Google Health was running at the time. Ferry's connection log now records this ("Found the band already connected (by Google Health or iOS)" or "Found the band by scanning"); the next streaming session's log answers it. The 2026-12-09 GATT survey found the band already connected, but Ferry was streaming then, so that connection may have been Ferry's own.
 - Can Apple Health writes reasonably avoid double counting if Google Health also writes to Apple Health? Nothing found either way; not researched.
   - Confirmed 2026-12-07: Google Health is a heart rate source in Apple Health on the same iPhone, alongside Ferry. Ferry's per-minute samples appear in Health. Whether the two overlap minute for minute after Google Health syncs is not yet checked. Apple Health's source priority order decides which one its summaries use.
 - How long does a fetched key stay valid, and what happens after Google Health rotates it?
