@@ -140,6 +140,12 @@ What this settles:
 - So Pebble's `0xFD62` is the advertised UUID, and `ABBAFF00` is the GATT service. A scan that must find *this* band should filter on `FD62`, not `180D`: `180D` also matches other HR devices nearby (see Ferry's scan path below).
 - Inference: Core Bluetooth on the Mac merges an advertisement with its scan response, so the variants that list both `180D` and `FD62` are probably merged packets, not a third advertisement set. Which UUID is in the primary advertisement and which in the scan response was not determined.
 
+### First-hand: confirming the band on every connection path (2026-12-09)
+
+- Ferry now treats a peripheral as the band only after service discovery finds the tracker service (`ABBAFF00`). It discovers `180D` and `ABBAFF00` together and touches nothing on `ABBAFF00`. Without it, Ferry disconnects and looks again.
+- On the state-restoration path, iOS delivered a `2A37` heart rate notification to the restored peripheral before Ferry had run service discovery in the new process: the subscription from the previous launch was still active. A check on service discovery alone is therefore not enough; readings must also be dropped until the peripheral is confirmed.
+- Verified on an iPhone 15 Pro for all three paths (restore, already connected, scan): each logs "Confirmed the band (tracker service present)" before streaming.
+
 ### Earlier notes
 
 Labels: **first-hand** means confirmed by the survey above; **third-party** means from other projects only.
