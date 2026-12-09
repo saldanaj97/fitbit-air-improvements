@@ -50,6 +50,9 @@ public final class HeartRateMonitor: NSObject {
     @ObservationIgnored private var wantsStart = false
     /// Peripherals that turned out not to be the band, skipped until `stop()`.
     @ObservationIgnored private var rejected: Set<UUID> = []
+    /// The peripheral whose tracker service was confirmed. Readings from anything else are
+    /// dropped: a restored peripheral can still have notifications on from the last launch.
+    @ObservationIgnored private var confirmed: UUID?
 
     /// Shown until the tracker service confirms the band. Another device's name can embed
     /// its serial number, and connection states go to the connection log.
@@ -75,6 +78,7 @@ public final class HeartRateMonitor: NSObject {
     public func stop() {
         wantsStart = false
         rejected = []
+        confirmed = nil
         central?.stopScan()
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
         peripheral = nil
@@ -131,6 +135,7 @@ public final class HeartRateMonitor: NSObject {
     /// Discovers the tracker service alongside Heart Rate, to confirm the peripheral is the
     /// band. Discovery only: nothing on the tracker service is read, written or subscribed to.
     private func verify(_ band: CBPeripheral) {
+        confirmed = nil
         band.discoverServices([BandUUIDs.heartRateService, BandUUIDs.trackerService])
     }
 
@@ -274,6 +279,7 @@ extension HeartRateMonitor: CBPeripheralDelegate {
                 reject(peripheral)
                 return
             }
+            confirmed = peripheral.identifier
             onEvent?("Confirmed the band (tracker service present)")
             guard let service = services.first(where: { $0.uuid == BandUUIDs.heartRateService }) else {
                 state = .failed("Band exposes no Heart Rate Service. Is \"Share heart rate\" on in Google Health?")
@@ -305,6 +311,10 @@ extension HeartRateMonitor: CBPeripheralDelegate {
         error: Error?
     ) {
         guard characteristic.uuid == BandUUIDs.heartRateMeasurement, let value = characteristic.value else { return }
-        MainActor.assumeIsolated { handle(value) }
+        let source = peripheral.identifier
+        MainActor.assumeIsolated {
+            guard source == confirmed else { return }
+            handle(value)
+        }
     }
 }
