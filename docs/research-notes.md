@@ -217,7 +217,7 @@ New open questions:
   - Observed flags: sensor contact reported as not supported, and no RR intervals in the samples seen. Energy expended not seen.
   - **How Ferry finds the band: already connected.** On 2026-12-09, after a force-quit and fresh launch, Ferry logged "Found the band already connected (by Google Health or iOS)": `retrieveConnectedPeripherals` returned the band, so the link was held by Google Health or the OS, not by Ferry. The earlier GATT surveys found it the same way.
   - In that run the band dropped the link about 1 s after Ferry connected (`CBError.peripheralDisconnected`, "The specified device has disconnected from us."). Ferry reconnected at once and was streaming about 3 s after launch. Cause unknown; one observation. Possibly the band or Google Health resetting the link when a new client connects.
-  - Not yet checked: whether Google Health was running in the foreground at the time.
+  - Google Health was not opened before that launch, but it may have been running in the background from earlier use; not confirmed either way.
 - Can Apple Health writes reasonably avoid double counting if Google Health also writes to Apple Health? Nothing found either way; not researched.
   - Confirmed 2026-12-07: Google Health is a heart rate source in Apple Health on the same iPhone, alongside Ferry. Ferry's per-minute samples appear in Health. Whether the two overlap minute for minute after Google Health syncs is not yet checked. Apple Health's source priority order decides which one its summaries use.
 - How long does a fetched key stay valid, and what happens after Google Health rotates it?
