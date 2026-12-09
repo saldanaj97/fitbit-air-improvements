@@ -23,7 +23,7 @@ Early prototype. Phase 1 streams live heart rate from the band's standard Blueto
 ## Milestones
 
 - [x] 1. Retrieve and validate one live sensor reading directly from the wearable (live heart rate over 0x180D, 2026-12-07)
-- [ ] 2. Document the device's GATT services and the observed protocol
+- [x] 2. Document the device's GATT services and the observed protocol (first-hand GATT survey on iOS, 2026-12-09; see docs/research-notes.md)
 - [ ] 3. Access historical data
 - [x] 4. Write readings to HealthKit (per-minute heart rate, verified in the Health app 2026-12-07)
 - [ ] 5. Evaluate background sync, timestamps and duplicate prevention

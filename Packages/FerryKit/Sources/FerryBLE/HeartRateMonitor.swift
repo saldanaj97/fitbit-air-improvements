@@ -91,6 +91,7 @@ public final class HeartRateMonitor: NSObject {
         }
         let connected = central.retrieveConnectedPeripherals(withServices: BandUUIDs.bandServices)
         if let band = connected.first {
+            onEvent?("Found the band already connected (by Google Health or iOS)")
             connect(band)
         } else {
             state = .searching
@@ -170,7 +171,10 @@ extension HeartRateMonitor: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
-        MainActor.assumeIsolated { connect(peripheral) }
+        MainActor.assumeIsolated {
+            onEvent?("Found the band by scanning")
+            connect(peripheral)
+        }
     }
 
     public nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
