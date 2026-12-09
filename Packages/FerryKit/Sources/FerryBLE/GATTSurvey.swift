@@ -81,7 +81,7 @@ public final class GATTSurvey: NSObject {
             connect(band)
         } else {
             state = .running("Scanning for the band")
-            central.scanForPeripherals(withServices: [BandUUIDs.heartRateService])
+            central.scanForPeripherals(withServices: [BandUUIDs.advertisedService])
         }
     }
 
