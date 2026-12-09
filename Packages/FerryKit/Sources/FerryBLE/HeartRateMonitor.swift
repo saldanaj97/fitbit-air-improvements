@@ -95,7 +95,7 @@ public final class HeartRateMonitor: NSObject {
             connect(band)
         } else {
             state = .searching
-            central.scanForPeripherals(withServices: [BandUUIDs.heartRateService])
+            central.scanForPeripherals(withServices: [BandUUIDs.advertisedService])
         }
     }
 
