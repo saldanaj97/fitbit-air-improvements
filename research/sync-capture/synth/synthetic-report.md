@@ -39,6 +39,8 @@ PASS: --plaintext-dir opens files with O_EXCL: an existing file is never overwri
 PASS: --plaintext-dir outside a captures/ folder is refused even when git ignores it, and is not created
 PASS: --plaintext-dir ignored only by a global core.excludesFile is refused (exit 1) and not created
 PASS: --plaintext-dir ignored by the repo's own .gitignore and inside captures/ is accepted
+PASS: --plaintext-dir whose last matching rule is a negation (not ignored) is refused and not created
+PASS: --plaintext-dir ignored through .git/info/exclude with captures/ already present is accepted
 PASS: --plaintext-dir outside an ignoring git repo is refused (exit 1) and not created
 PASS: dump structure: f1 varint x1, f2 len x270 containing f1/f2 varint and f3 fixed32
 PASS: PUT body leaf equals the last element of the previous dump (f1 == dump 1 f2[last].f1)
@@ -89,7 +91,7 @@ PASS: every address is scanned with colons, dashes, none, reversed, upper and lo
 PASS: each 8-hex part of the PSK identity is scanned on its own
 ```
 
-79 of 79 assertions passed.
+81 of 81 assertions passed.
 
 ---
 

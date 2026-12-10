@@ -118,7 +118,6 @@ class AttEvents:
         self.streams = defaultdict(list)     # (conn, attr handle, 'w'|'n') -> [(t, value)]
         self.discovery = {}                  # conn -> {'tx': handle, 'rx': handle}
         self.addresses = set()               # 6-byte addresses seen in connection events (peer, local and peer RPAs)
-        self.handle_addrs = defaultdict(set)  # connection handle -> addresses announced for it
         self.first_t = None
         self.last_t = None
         self.entries = 0
@@ -158,11 +157,10 @@ class AttEvents:
             handle = int.from_bytes(params[1:3], "little") & 0x0FFF
             self.gen[handle] += 1
 
-    def remember(self, handle, addr):
+    def remember(self, handle, addr):   # every address from every connection event is scanned, whatever the handle
         addr = bytes(addr)
         if len(addr) == 6 and addr != b"\x00" * 6:
             self.addresses.add(addr)
-            self.handle_addrs[handle].add(addr)
 
     def acl(self, t, sent, p):
         self.stats["acl_sent" if sent else "acl_received"] += 1
@@ -2131,8 +2129,10 @@ def check_ignored(directory):
     r = git_out(parent, "check-ignore", "-v", "--", probe)
     if r.returncode != 0 or "\t" not in r.stdout:
         raise DecodeError("--plaintext-dir is not ignored by git (use the gitignored captures/ folder); refusing")
-    source = r.stdout.split("\t", 1)[0].rsplit(":", 2)[0]
-    source = os.path.realpath(source if os.path.isabs(source) else os.path.join(parent, source))
+    source, _, pattern = r.stdout.split("\t", 1)[0].rsplit(":", 2)
+    if pattern.startswith("!"):
+        raise DecodeError("--plaintext-dir matches a negated ignore rule, so git does not ignore it; refusing")
+    source = os.path.realpath(source if os.path.isabs(source) else os.path.join(top_dir, source))
     own = (os.path.basename(source) == ".gitignore" and (source == top_dir or source.startswith(top_dir + os.sep))) or source == exclude_file
     if not own:
         raise DecodeError("--plaintext-dir is only ignored by a global excludes file, not by this repo's .gitignore or .git/info/exclude; refusing")

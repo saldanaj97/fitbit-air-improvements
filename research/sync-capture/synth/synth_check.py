@@ -212,6 +212,21 @@ def main():
     rco, outo, erro = decode(pklg, keys, "--plaintext-dir", os.path.join(repo_b, "captures", "p"), env=genv)
     check("--plaintext-dir ignored by the repo's own .gitignore and inside captures/ is accepted",
           rco == 0 and os.path.isdir(os.path.join(repo_b, "captures", "p")) and os.listdir(os.path.join(repo_b, "captures", "p")), f"rc={rco} {erro.strip()[:120]}")
+    repo_c = os.path.join(gwork, "repo-negated")
+    repo_d = os.path.join(gwork, "repo-info-exclude")
+    for r in (repo_c, repo_d):
+        os.makedirs(r)
+        git("init", "-q", cwd=r)
+    open(os.path.join(repo_c, ".gitignore"), "w").write("captures/p/*\n!captures/p/*.bin\n")
+    rcn, outn, errn = decode(pklg, keys, "--plaintext-dir", os.path.join(repo_c, "captures", "p"), env=genv)
+    check("--plaintext-dir whose last matching rule is a negation (not ignored) is refused and not created",
+          rcn == 1 and "negated" in errn and not os.path.exists(os.path.join(repo_c, "captures")), f"rc={rcn} {errn.strip()[:120]}")
+    with open(os.path.join(repo_d, ".git", "info", "exclude"), "a") as f:
+        f.write("captures/\n")
+    os.makedirs(os.path.join(repo_d, "captures", "deeper"))
+    rci, outi, erri = decode(pklg, keys, "--plaintext-dir", os.path.join(repo_d, "captures", "deeper", "p"), env=genv)
+    check("--plaintext-dir ignored through .git/info/exclude with captures/ already present is accepted",
+          rci == 0 and os.listdir(os.path.join(repo_d, "captures", "deeper", "p")), f"rc={rci} {erri.strip()[:120]}")
     refuse = os.path.join(work, "not-ignored")
     rcr, outr, errr = decode(pklg, keys, "--plaintext-dir", refuse)
     check("--plaintext-dir outside an ignoring git repo is refused (exit 1) and not created",
