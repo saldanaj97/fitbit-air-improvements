@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Copies the band's DTLS keys from 1Password into a Debug build of Ferry on a connected
+# iPhone. At its next launch Ferry moves them into the keychain and deletes the file.
+#
+# Usage: scripts/load-band-keys <device UDID>
+#
+# The keys never appear on a command line or in this script's output: 1Password's JSON goes
+# through a pipe into jq, and jq writes a private temp file that is removed on exit.
+set -euo pipefail
+umask 077
+
+udid="${1:?usage: scripts/load-band-keys <device UDID>}"
+item="Ferry - Fitbit Air DTLS keys"
+vault="Agents"
+bundle="dev.juansaldana.ferry"
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+file="$tmp/band-keys-import.json"
+
+# Key IDs are stored as decimal text in 1Password; Ferry expects numbers.
+op-sa item get "$item" --vault "$vault" --format json |
+  jq -e '
+    (.fields | map({key: .label, value: .value}) | from_entries) as $f
+    | {
+        primaryKey: $f.primaryKey,
+        primaryKeyId: ($f.primaryKeyId | tonumber),
+        secondaryKey: $f.secondaryKey,
+        secondaryKeyId: ($f.secondaryKeyId | tonumber)
+      }
+    | if ([.primaryKey, .secondaryKey] | all(type == "string" and length == 24))
+        and ([.primaryKeyId, .secondaryKeyId] | all(. >= 0 and . <= 4294967295))
+      then . else error("the 1Password item does not have the expected fields") end
+  ' >"$file" 2>/dev/null || {
+  echo "Could not read the keys from 1Password ($vault / $item)." >&2
+  exit 1
+}
+
+xcrun devicectl device copy to \
+  --device "$udid" \
+  --domain-type appDataContainer \
+  --domain-identifier "$bundle" \
+  --source "$file" \
+  --destination "Library/Caches/band-keys-import.json" >/dev/null
+
+echo "Copied 2 band keys to $bundle. Open Ferry once to import them into the keychain."
