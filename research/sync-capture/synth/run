@@ -10,12 +10,14 @@ trap 'rm -rf "$work"' EXIT
 
 "$here/build.sh"
 
-# Two harness runs: a normal session and a BOOTSTRAP-identity session.
+# Three harness runs: a normal session, a BOOTSTRAP-identity session, and a second normal session.
 "$here/.build/harness" "$work/main" main
 "$here/.build/harness" "$work/boot" bootstrap
+"$here/.build/harness" "$work/main2" main
 
-python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --out "$work/synth.pklg"
-python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --out "$work/synth-disc.pklg" --discovery
+python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --main2 "$work/main2" --out "$work/synth.pklg"
+python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --main2 "$work/main2" --out "$work/synth-disc.pklg" --discovery
+python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --main2 "$work/main2" --out "$work/synth-lossy.pklg" --lossy
 
 # Independent check that the .pklg writer matches Apple's format: PacketLogger must parse it.
 packetlogger=/Applications/PacketLogger.app/Contents/Resources/packetlogger
@@ -23,14 +25,14 @@ if [[ -x "$packetlogger" ]]; then
   if "$packetlogger" convert -i "$work/synth.pklg" -s -f tpdhs >"$work/convert.txt" 2>"$work/convert.err" \
     && [[ ! -s "$work/convert.err" ]] && grep -q "Handle Value Notification - Handle:0x0044" "$work/convert.txt" \
     && grep -q "Write Command - Handle:0x0042" "$work/convert.txt"; then
-    echo "PASS: packetlogger convert parses the synthetic .pklg ($(wc -l <"$work/convert.txt" | tr -d ' ') records, no errors)"
+    echo "PASS: packetlogger convert parses the synthetic .pklg ($(wc -l <"$work/convert.txt" | tr -d ' ') records, no errors)" | tee "$work/packetlogger.txt"
   else
     echo "FAIL: packetlogger convert could not parse the synthetic .pklg" >&2
     cat "$work/convert.err" >&2 || true
     exit 1
   fi
 else
-  echo "SKIP: PacketLogger is not installed at $packetlogger; the .pklg format was not checked independently"
+  echo "SKIP: PacketLogger is not installed at $packetlogger; the .pklg format was not checked independently" | tee "$work/packetlogger.txt"
 fi
 
 python3 -I "$here/synth_check.py" "$work" "$here/synthetic-report.md"

@@ -10,18 +10,19 @@ the host (phone to band), 0x03 an ACL packet received (band to phone), 0xFC a te
 The trace holds:
   - the main session  : hub -> band as ATT Write Command on attribute handle 0x0042,
                         band -> hub as ATT Handle Value Notification on 0x0044, ACL-fragmented to 27 bytes
-  - a BOOTSTRAP session, appended later on the same handles (a second harness run)
+  - after a disconnect and reconnect (a second connection handle, same attribute handles): a BOOTSTRAP
+    session, then a second normal session (so two links, three DTLS sessions, and dumps that cross sessions)
   - an unrelated second connection with noise, including garbage on the same attribute handles
   - synthetic HCI connection events carrying fake device addresses, for the leak scan
 
-usage: make_pklg.py --main PREFIX --bootstrap PREFIX --out FILE [--discovery]
+usage: make_pklg.py --main PREFIX --bootstrap PREFIX --main2 PREFIX --out FILE [--discovery] [--lossy]
 """
 import argparse
 import random
 import struct
 
 TRACE_START = 1781524800 + 18000      # synthetic: T0 + 5 h (T0 is the base time in harness.c)
-CONN_AIR, CONN_NOISE = 0x0040, 0x0041
+CONN_AIR, CONN_NOISE, CONN_AIR2 = 0x0040, 0x0041, 0x0043
 TX_HANDLE, RX_HANDLE = 0x0042, 0x0044  # attribute handles: phone writes, band notifies
 ACL_FRAGMENT = 27
 FAKE_ADDR_AIR = bytes.fromhex("02aabbcc0d01")       # synthetic addresses (little-endian on the wire)
@@ -96,7 +97,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--main", required=True)
     ap.add_argument("--bootstrap", required=True)
+    ap.add_argument("--main2", required=True, help="a second normal session, after the BOOTSTRAP one")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--lossy", action="store_true",
+                    help="resend every 7th Gattlink data packet right after the original and drop the 45th band->phone data packet")
     ap.add_argument("--discovery", action="store_true", help="include ATT discovery naming the Gattlink characteristics")
     args = ap.parse_args()
     rng = random.Random(1234)
@@ -118,17 +122,36 @@ def main():
             w.notification(t + 9_000, CONN_NOISE, RX_HANDLE, bytes(rng.randrange(256) for _ in range(20)))
             w.write_command(t + 11_000, CONN_NOISE, TX_HANDLE, bytes(rng.randrange(256) for _ in range(20)))
 
-    def place(prefix, offset_us):
+    def damage(packets, drop=None):
+        out, n = [], 0
+        for t, pkt in packets:
+            is_data = not (pkt[0] & 0x80) and len(pkt) > (2 if pkt[0] & 0x40 else 1)
+            if is_data:
+                n += 1
+                if n == drop:
+                    continue
+            out.append((t, pkt))
+            if is_data and n % 7 == 0:
+                out.append((t + 300, pkt))      # a retransmission, identical bytes
+        return out
+
+    def place(prefix, offset_us, lossy=False, conn=CONN_AIR):
         end = 0
-        for t, pkt in read_log(prefix + ".hub.log"):
-            w.write_command(offset_us + t, CONN_AIR, TX_HANDLE, pkt); end = max(end, t)
-        for t, pkt in read_log(prefix + ".node.log"):
-            w.notification(offset_us + t, CONN_AIR, RX_HANDLE, pkt); end = max(end, t)
+        hub, node = read_log(prefix + ".hub.log"), read_log(prefix + ".node.log")
+        if lossy:
+            hub, node = damage(hub), damage(node, drop=45)
+        for t, pkt in hub:
+            w.write_command(offset_us + t, conn, TX_HANDLE, pkt); end = max(end, t)
+        for t, pkt in node:
+            w.notification(offset_us + t, conn, RX_HANDLE, pkt); end = max(end, t)
         return offset_us + end
 
-    end_main = place(args.main, 2_000_000)
-    end_boot = place(args.bootstrap, end_main + 20_000_000)
-    w.disconnect(end_boot + 1_000_000, CONN_AIR)
+    end_main = place(args.main, 2_000_000, args.lossy)
+    w.disconnect(end_main + 3_000_000, CONN_AIR)
+    w.le_connection(end_main + 4_000_000, CONN_AIR2, FAKE_ADDR_AIR)
+    end_boot = place(args.bootstrap, end_main + 20_000_000, conn=CONN_AIR2)
+    end_main2 = place(args.main2, end_boot + 10_000_000, conn=CONN_AIR2)
+    w.disconnect(end_main2 + 1_000_000, CONN_AIR2)
     w.save(args.out)
 
 

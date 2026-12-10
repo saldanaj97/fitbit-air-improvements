@@ -51,20 +51,22 @@ Capturing the trace itself (PacketLogger, iOS Bluetooth logging profile) is not 
 
 ## What the report contains
 
-- **Trace**: duration, record and ATT counts, the link found and how, Gattlink packet counts,
-  resets, retransmissions dropped, gaps (reported, never filled in), IPv4/UDP counts.
+- **Trace**: duration, record and ATT counts, every Gattlink link found (a reconnect gives a second
+  link) and how, Gattlink packet counts, resets, retransmissions dropped, gaps (reported, never
+  filled in), IPv4/UDP counts.
 - **Gate answers**: dump size, block count and transfer time; the PUT/POST paths after each dump;
-  how much each dump overlaps the previous one; the phone's answer to `/sync/request` and what it
+  how much each dump overlaps the previous one (across sessions too); the phone's answer to `/sync/request` and what it
   asked for next.
 - **Per DTLS session**: start offset, identity kind and key slot (never the ID), cipher suite,
   extended master secret, HelloVerifyRequest use, whether both Finished messages verified,
   record counts, decrypt failures, handshake duration, and a time-ordered exchange table (direction,
   CON/NON/ACK/RST, method or code, path, query keys with value *shape* such as `<uint, 10 digits>`,
-  option summary, payload sizes, latency, Block2/Block1 transfer summary). Runs of identical rows
+  request and response option summaries including ETag, payload sizes, latency, Block2/Block1
+  transfer summary). Runs of identical rows
   (for example 1 Hz `/liveactivity` polling) are collapsed.
 - **Protobuf structure** per distinct body: field number, wire type, count, length min/max,
   varint encoded size, nesting up to depth 4 when a length-delimited field parses cleanly. No values.
-  A truncated SHA-256 is printed for bodies of 64 bytes or more, to tell bodies apart across runs.
+  `--body-hashes` adds a truncated SHA-256 for bodies of 64 bytes or more (off by default).
 - **Relations**: query/ETag/body comparisons between repeated requests (equal, greater, less);
   PUT/POST leaf values that equal a leaf of the most recent dump, as field paths; per-element
   SHA-256 overlap between consecutive dumps; timestamp-like values as field paths with minutes
@@ -82,21 +84,28 @@ Capturing the trace itself (PacketLogger, iOS Bluetooth logging profile) is not 
    `PUT sync/ack-synthetic`, and POSTs `sync/request`; and a DTLS-server "phone" with a key
    resolver for two synthetic keys that fetches the dump, PUTs an ack carrying the last record's
    timestamp, and fetches a second dump that overlaps the first by 250 of 270 records. A second
-   run uses the `BOOTSTRAP` identity;
-3. writes the packets as a `.pklg` (`make_pklg.py`), ACL-fragmented to 27 bytes, with an unrelated
-   noisy connection, fake device addresses in the connection events, and (in a variant) ATT
-   discovery; `packetlogger convert` must parse it;
+   run uses the `BOOTSTRAP` identity and a third repeats the first;
+3. writes the packets as a `.pklg` (`make_pklg.py`), ACL-fragmented to 27 bytes: the first run on
+   one connection, the other two after a disconnect and reconnect (a second connection handle),
+   plus an unrelated noisy connection, fake device addresses in the connection events, and
+   variants with ATT discovery and with repeated and dropped Gattlink packets;
+   `packetlogger convert` must parse it;
 4. decodes it with the keys on stdin and asserts on the result (`synth_check.py`): Finished
    verified on both sides, exact methods and paths, Block2 numbers, body SHA-256 against an
-   independently generated body, the PUT-equals-dump relation, the overlap count, the BOOTSTRAP
-   session skipped, handle auto-detection, discovery and overrides, an independent leak scan, the
-   in-process leak scan blocking output, a wrong key, and malformed input.
+   independently generated body (through `--body-hashes` and byte-for-byte through
+   `--plaintext-dir`, including its refusal outside a git-ignored folder), the PUT-equals-dump
+   relation, response ETags, the overlap count (within and across sessions), the BOOTSTRAP
+   session skipped, handle auto-detection, discovery and overrides, retransmissions and a gap, an
+   independent leak scan, the in-process leak scan blocking output, a wrong key, and malformed
+   input.
 
 It prints PASS or FAIL per assertion and writes `synth/synthetic-report.md` (results plus the
 decoder's report), which is committed. The keys in this folder are synthetic and derived from a
 fixed formula; none is a real key.
 
 What it cannot prove: how real Google Health traffic looks (HelloVerifyRequest use, Gattlink
-window behavior on a lossy link, header compression, payload schemas). The synthetic stack never
-sends a HelloVerifyRequest (Golden Gate's server does not use cookies), so that code path is
-written to RFC 6347 but has not been exercised.
+window behavior on a long lossy link, header compression, payload schemas). The synthetic stack
+never sends a HelloVerifyRequest (Golden Gate's server does not use cookies), so that code path is
+written to RFC 6347 but has not been exercised. The little-endian `.pklg` variant and a
+NewSessionTicket from the phone are likewise handled in code but untested. The report's timing
+lines change on every run, so the committed artifact differs slightly each time.

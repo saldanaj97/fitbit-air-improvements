@@ -247,6 +247,7 @@ class Gattlink:
         self.gaps = []                 # (t, lost packets)
         self.resets = []               # (t, 'request' | 'complete')
         self.datagrams = []            # (t, gen, data)
+        self.recent = {}               # psn -> payload of the last accepted packet with that psn
 
     def feed(self, t, pkt):
         self.c["packets"] += 1
@@ -260,6 +261,7 @@ class Gattlink:
             self.resets.append((t, kind))
             self.buf.clear()
             self.expected = None
+            self.recent.clear()
             self.gen += 1
             return
         off = 1 if b0 & 0x40 else 0
@@ -275,6 +277,8 @@ class Gattlink:
             back = (self.expected - psn) & 0x1F
             if 1 <= back <= self.WINDOW:
                 self.c["retransmissions_dropped"] += 1
+                if self.recent.get(psn, payload) != payload:
+                    self.c["retransmission_payload_mismatch"] += 1   # Golden Gate resends identical bytes; a mismatch means lost data
                 return
             lost = (psn - self.expected) & 0x1F
             self.c["gaps"] += 1
@@ -282,6 +286,7 @@ class Gattlink:
             self.gaps.append((t, lost))
             self.buf.clear()
         self.expected = (psn + 1) & 0x1F
+        self.recent[psn] = payload
         self.c["data_packets"] += 1
         self.buf.extend(payload)
         self.drain(t)
@@ -328,8 +333,8 @@ def run_gattlink(packets):
     return g
 
 
-def choose_link(att, args):
-    """Finds the (connection, tx handle, rx handle) whose streams carry port-5684 datagrams."""
+def find_links(att, args):
+    """Finds every (connection, tx handle, rx handle) whose streams carry port-5684 datagrams, in time order."""
     cache = {}
 
     def decode(key):
@@ -340,8 +345,7 @@ def choose_link(att, args):
     conns = {k[0] for k in att.streams}
     if args.conn is not None:
         conns = {c for c in conns if c[0] == args.conn}
-    best = None
-    notes = []
+    links, notes = [], []
     for conn in sorted(conns):
         writes = [k for k in att.streams if k[0] == conn and k[2] == "w"]
         notifs = [k for k in att.streams if k[0] == conn and k[2] == "n"]
@@ -361,22 +365,19 @@ def choose_link(att, args):
                 pick_w, pick_n, source = dw, dn, "discovery (ABBAFF01/ABBAFF02)"
             else:
                 notes.append("ATT discovery named the Gattlink characteristics but they carried no datagrams; fell back to auto-detection")
-        if args.tx_handle is not None or args.rx_handle is not None or args.conn is not None:
-            source = "command-line override" if source == "auto-detected" else source
-        score = (len(decode(pick_w).datagrams) if pick_w else 0) + (len(decode(pick_n).datagrams) if pick_n else 0)
-        if score and (best is None or score > best[0]):
-            best = (score, conn, pick_w, pick_n, source)
-    if best is None:
+        if source == "auto-detected" and (args.tx_handle is not None or args.rx_handle is not None or args.conn is not None):
+            source = "command-line override"
+        gw = decode(pick_w) if pick_w else Gattlink()
+        gn = decode(pick_n) if pick_n else Gattlink()
+        if gw.datagrams or gn.datagrams:
+            first = min(d[0] for d in gw.datagrams + gn.datagrams)
+            links.append({"conn": conn, "tx": pick_w[1] if pick_w else None, "rx": pick_n[1] if pick_n else None,
+                          "source": source, "phone_to_band": gw, "band_to_phone": gn, "first": first})
+    if not links:
         raise DecodeError("no connection carries Gattlink streams with IPv4/UDP port 5684 datagrams "
                           "(try --conn/--tx-handle/--rx-handle, or this is not a Fitbit Air trace)")
-    _, conn, pick_w, pick_n, source = best
-    return {
-        "conn": conn, "tx": pick_w[1] if pick_w else None, "rx": pick_n[1] if pick_n else None, "source": source,
-        "phone_to_band": decode(pick_w) if pick_w else Gattlink(),
-        "band_to_phone": decode(pick_n) if pick_n else Gattlink(),
-        "notes": notes,
-        "other_candidates": sum(1 for c in conns if c != conn),
-    }
+    links.sort(key=lambda l: l["first"])
+    return links, notes, len(conns) - len(links)
 
 
 # ----------------------------------------------------------------------------- DTLS
@@ -493,7 +494,7 @@ class Session:
 
     def transcript(self, upto_cke=True):
         out = b""
-        for mtype in sorted(k for k in self.msgs if k != 20):
+        for mtype in sorted(k for k in self.msgs if k not in (4, 20)):
             m = self.msgs[mtype]
             out += bytes([mtype]) + len(m["body"]).to_bytes(3, "big") + m["seq"].to_bytes(2, "big") + \
                 b"\x00\x00\x00" + len(m["body"]).to_bytes(3, "big") + m["body"]
@@ -634,15 +635,33 @@ class Session:
                 self.finished[PHONE] = None
                 self.notes.append("server Finished seen without a verified client Finished: not checked")
                 return
-            transcript = self.transcript_cke + self.client_finished_msg
+            ticket = self.msgs.get(4)       # a NewSessionTicket goes between the client Finished and the server's
+            extra = (bytes([4]) + len(ticket["body"]).to_bytes(3, "big") + ticket["seq"].to_bytes(2, "big") + b"\x00\x00\x00"
+                     + len(ticket["body"]).to_bytes(3, "big") + ticket["body"]) if ticket else b""
+            transcript = self.transcript_cke + self.client_finished_msg + extra
             expect = prf(self.master, b"server finished", hashlib.sha256(transcript).digest(), 12)
             self.finished[PHONE] = hmac.compare_digest(expect, body)
 
 
 KEYS = {}
+SHOW_HASHES = False
 
 
-def build_sessions(link):
+def build_sessions(links):
+    sessions, garbage = [], 0
+    for n, link in enumerate(links, 1):
+        found, bad = build_link_sessions(link)
+        for sess in found:
+            sess.link_no = n
+        sessions += found
+        garbage += bad
+    sessions.sort(key=lambda x: x.t0)
+    for i, sess in enumerate(sessions, 1):
+        sess.index = i
+    return sessions, garbage
+
+
+def build_link_sessions(link):
     items = [(t, PHONE, gen, d) for t, gen, d in link["phone_to_band"].datagrams] + \
             [(t, BAND, gen, d) for t, gen, d in link["band_to_phone"].datagrams]
     items.sort(key=lambda x: x[0])
@@ -774,6 +793,13 @@ def value_shape(val):
     if re.fullmatch(r"[A-Za-z0-9_\-]+", val):
         return f"<token, {len(val)} chars>"
     return f"<text, {len(val)} chars>"
+
+
+def query_text(k, v, has_equals):
+    """Query key with the value's shape only. A query item without '=' is a bare word: shown only if it looks like a name."""
+    if has_equals:
+        return f"{k}={value_shape(v)}"
+    return k if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.\-]{0,31}", k) else value_shape(k)
 
 
 def block_info(v):
@@ -1143,7 +1169,7 @@ def top_elements(data):
     return by_fn
 
 
-def make_report(att, link, sessions, garbage, args):
+def make_report(att, links, notes, unused, sessions, garbage, args):
     L = []
     w = L.append
     trace_us = (att.last_t - att.first_t) if att.first_t is not None else 0
@@ -1160,23 +1186,25 @@ def make_report(att, link, sessions, garbage, args):
       f"{s['acl_received']} ACL received, {s['other_record_types']} other).")
     w(f"- ATT: {s['att_writes']} writes, {s['att_notifications']} notifications. Malformed ACL/L2CAP: "
       f"{s['malformed_acl'] + s['orphan_continuation_fragments'] + s['l2cap_length_mismatch']}.")
-    w(f"- Gattlink link found by {link['source']}: connection handle 0x{link['conn'][0]:04X}, "
-      f"phone writes on attribute handle 0x{link['tx']:04X}, band notifies on 0x{link['rx']:04X}"
-      if link["tx"] is not None and link["rx"] is not None else
-      f"- Gattlink link found by {link['source']}: connection handle 0x{link['conn'][0]:04X}, tx {link['tx']}, rx {link['rx']}")
-    if link["other_candidates"]:
-        w(f"- {link['other_candidates']} other connection(s) with ATT traffic carried no usable datagrams.")
-    for n in link["notes"]:
+    for n, link in enumerate(links, 1):
+        tag = f" (link {n})" if len(links) > 1 else ""
+        w(f"- Gattlink link found by {link['source']}: connection handle 0x{link['conn'][0]:04X}, "
+          f"phone writes on attribute handle 0x{link['tx']:04X}, band notifies on 0x{link['rx']:04X}" if link["tx"] is not None and link["rx"] is not None
+          else f"- Gattlink link found by {link['source']}: connection handle 0x{link['conn'][0]:04X}, tx {link['tx']}, rx {link['rx']}")
+        for name, g in (("phone→band", link["phone_to_band"]), ("band→phone", link["band_to_phone"])):
+            c = g.c
+            w(f"- Gattlink {name}{tag}: {c['packets']} packets ({c['data_packets']} data, {c['ack_only']} ack-only, "
+              f"reset requests {c['control_request']}, reset completes {c['control_complete']}), "
+              f"{c['retransmissions_dropped']} retransmissions dropped ({c['retransmission_payload_mismatch']} with a different payload), "
+              f"{c['gaps']} gaps ({c['lost_packets']} packets lost), "
+              f"{c['discarded_bytes']} unsynchronized bytes discarded, {c['ipv4_datagrams']} IPv4 datagrams "
+              f"({c['udp_5684']} UDP/5684, {c['udp_other_port'] + c['unsupported_ip_protocol_or_fragment'] + c['invalid_udp_length']} other).")
+            for t, lost in g.gaps[:5]:
+                w(f"  - gap at {fmt_s(t - att.first_t)} s: {lost} packet(s) missing")
+    if unused:
+        w(f"- {unused} other connection(s) with ATT traffic carried no usable datagrams.")
+    for n in notes:
         w(f"- Note: {n}")
-    for name, g in (("phone→band", link["phone_to_band"]), ("band→phone", link["band_to_phone"])):
-        c = g.c
-        w(f"- Gattlink {name}: {c['packets']} packets ({c['data_packets']} data, {c['ack_only']} ack-only, "
-          f"reset requests {c['control_request']}, reset completes {c['control_complete']}), "
-          f"{c['retransmissions_dropped']} retransmissions dropped, {c['gaps']} gaps ({c['lost_packets']} packets lost), "
-          f"{c['discarded_bytes']} unsynchronized bytes discarded, {c['ipv4_datagrams']} IPv4 datagrams "
-          f"({c['udp_5684']} UDP/5684, {c['udp_other_port'] + c['unsupported_ip_protocol_or_fragment'] + c['invalid_udp_length']} other).")
-        for t, lost in g.gaps[:5]:
-            w(f"  - gap at {fmt_s(t - att.first_t)} s: {lost} packet(s) missing")
     if garbage:
         w(f"- {garbage} datagram(s) did not parse as DTLS records.")
     w(f"- DTLS sessions: {len(sessions)}.")
@@ -1185,13 +1213,18 @@ def make_report(att, link, sessions, garbage, args):
     analyses = []
     for sess in sessions:
         analyses.append(analyze_session(sess, att))
+    all_dumps = []                       # (Body, session index, number within the session), in time order
+    for sess, an in zip(sessions, analyses):
+        for k, b in enumerate(dump_bodies(an), 1):
+            all_dumps.append((b, sess.index, k))
+    all_dumps.sort(key=lambda x: x[0].t_end)
 
     w("## Gate answers")
     w("")
-    gate_answers(w, sessions, analyses, att)
+    gate_answers(w, sessions, analyses, att, all_dumps)
 
     for sess, an in zip(sessions, analyses):
-        session_section(w, sess, an, att)
+        session_section(w, sess, an, att, all_dumps)
     return "\n".join(L) + "\n", analyses
 
 
@@ -1206,7 +1239,7 @@ def dump_bodies(an):
             and b.ex.resp is not None and b.ex.resp["code"] == 69]
 
 
-def gate_answers(w, sessions, analyses, att):
+def gate_answers(w, sessions, analyses, att, all_dumps):
     any_decrypted = False
     for sess, an in zip(sessions, analyses):
         if not sess.coap:
@@ -1249,6 +1282,13 @@ def gate_answers(w, sessions, analyses, att):
     if not any_decrypted:
         w("No session was decrypted (see the session sections for the reason).")
         w("")
+    cross = [(a, b) for a, b in zip(all_dumps, all_dumps[1:]) if a[1] != b[1]]
+    if cross:
+        w("### Dumps in different sessions")
+        w("")
+        for (pb_, ps, pk), (cb, cs, ck) in cross:
+            w(f"- Dump {cs}.{ck} vs previous dump {ps}.{pk} ({(cb.t_end - pb_.t_end) / 1e6:.0f} s apart): " + overlap_summary(cb.data, pb_.data))
+        w("")
 
 
 def logical(exchanges):
@@ -1290,7 +1330,7 @@ def overlap_summary(cur, prev):
     return "bodies differ; " + " | ".join(parts)
 
 
-def session_section(w, sess, an, att):
+def session_section(w, sess, an, att, all_dumps):
     w(f"## Session {sess.index}")
     w("")
     start = (sess.t0 - att.first_t) / 1e6
@@ -1327,14 +1367,14 @@ def session_section(w, sess, an, att):
         return
     exchange_table(w, sess, an)
     structures(w, sess, an, att)
-    relations(w, sess, an, att)
+    relations(w, sess, an, att, all_dumps)
 
 
 def exchange_table(w, sess, an):
     w(f"### Session {sess.index} exchanges")
     w("")
-    w("| t (s) | from | request | path | query | options | req B | response | resp B | latency (s) | blocks |")
-    w("|---|---|---|---|---|---|---|---|---|---|---|")
+    w("| t (s) | from | request | path | query | request options | req B | response | response options | resp B | latency (s) | blocks |")
+    w("|---|---|---|---|---|---|---|---|---|---|---|---|")
     rows = []
     covered = set()
     bodies_by_first = {}
@@ -1347,11 +1387,12 @@ def exchange_table(w, sess, an):
     for ex in an["exchanges"]:
         if id(ex) in skip:
             continue
-        q = ", ".join(f"{k}={value_shape(v)}" if has else k for k, v, has in ex.queries)
-        resp, rb, blocks, lat = "-", "-", "", ""
+        q = ", ".join(query_text(k, v, has) for k, v, has in ex.queries)
+        resp, rb, blocks, lat, ropts = "-", "-", "", "", "-"
         if ex.resp:
             resp = f"{TYPES[ex.resp['type']]} {code_name(ex.resp['code'])}"
             rb = str(len(ex.resp["payload"]))
+            ropts = option_summary(ex.resp) or "-"
             lat = f"{(ex.t_resp - ex.t) / 1e6:.2f}"
         elif ex.t_ack:
             resp = "ACK only"
@@ -1364,12 +1405,13 @@ def exchange_table(w, sess, an):
             span = f"num {nums[0]}..{nums[-1]}" if nums == list(range(nums[0], nums[0] + len(nums))) else "num " + ",".join(map(str, nums[:12]))
             blocks = f"{b.role} {len(b.blocks)} blocks ({span}), {sizes}, {(b.t_end - ex.t) / 1e6:.2f} s{gap}" + ("" if b.complete else ", INCOMPLETE")
             lat = f"{(b.t_end - ex.t) / 1e6:.2f}"
-        sig = (ex.dir, TYPES[ex.req["type"]], ex.method, ex.path, q, re.sub(r"num=\d+", "num=*", option_summary(ex.req)), resp, blocks if b else "")
+        sig = (ex.dir, TYPES[ex.req["type"]], ex.method, ex.path, q, re.sub(r"num=\d+", "num=*", option_summary(ex.req)), resp,
+               re.sub(r"num=\d+", "num=*", ropts), blocks if b else "")
         rows.append((ex.t, sig, [fmt_s(ex.t - sess.t0), ARROW[ex.dir], f"{TYPES[ex.req['type']]} {ex.method}", f"`{ex.path}`",
-                                 q or "-", option_summary(ex.req) or "-", str(len(ex.req["payload"])), resp, rb, lat or "-", blocks or "-"]))
+                                 q or "-", option_summary(ex.req) or "-", str(len(ex.req["payload"])), resp, ropts, rb, lat or "-", blocks or "-"]))
     for t, d, m in an["orphans"]:
         rows.append((t, ("orphan", d, m["type"], m["code"]), [fmt_s(t - sess.t0), ARROW[d], f"{TYPES[m['type']]} {code_name(m['code'])}", "-", "-",
-                                                                option_summary(m) or "-", str(len(m["payload"])), "(unmatched)", "-", "-", "-"]))
+                                                                option_summary(m) or "-", str(len(m["payload"])), "(unmatched)", "-", "-", "-", "-"]))
     rows.sort(key=lambda r: r[0])
     i = 0
     while i < len(rows):
@@ -1400,7 +1442,7 @@ def structures(w, sess, an, att):
         lines = structure(b.data)
         e = seen.setdefault((who, tuple(lines)), [0, b, []])
         e[0] += 1
-        if len(b.data) >= 64:
+        if SHOW_HASHES and len(b.data) >= 64:
             h = hashlib.sha256(b.data).hexdigest()[:16]
             if h not in e[2] and len(e[2]) < 6:
                 e[2].append(h)
@@ -1416,7 +1458,7 @@ def structures(w, sess, an, att):
         w("")
 
 
-def relations(w, sess, an, att):
+def relations(w, sess, an, att, all_dumps):
     w(f"### Session {sess.index} relations (no values)")
     w("")
     exchanges, bodies = an["exchanges"], an["bodies"]
@@ -1452,6 +1494,13 @@ def relations(w, sess, an, att):
                     rel.append("ETag " + ("equal" if ea == eb else "differs"))
                 else:
                     rel.append("ETag " + cmp_word(int.from_bytes(eb, "big"), int.from_bytes(ea, "big")))
+            ra = next((v for n, v in a.resp["opts"] if n == 4), None) if a.resp else None
+            rb_ = next((v for n, v in b.resp["opts"] if n == 4), None) if b.resp else None
+            if ra is not None or rb_ is not None:
+                if ra is None or rb_ is None or len(ra) != len(rb_) or len(ra) > 8:
+                    rel.append("response ETag " + ("equal" if ra == rb_ else "differs"))
+                else:
+                    rel.append("response ETag " + cmp_word(int.from_bytes(rb_, "big"), int.from_bytes(ra, "big")))
             if a.req["payload"] or b.req["payload"]:
                 rel.append("body " + ("equal" if a.req["payload"] == b.req["payload"] else f"differs ({len(a.req['payload'])}->{len(b.req['payload'])} B)"))
             parts.append(f"#{i + 1} vs #{i}: " + (", ".join(rel) or "no query/ETag/body"))
@@ -1477,14 +1526,14 @@ def relations(w, sess, an, att):
     for b in bodies:
         if b.role != "request" or b.ex.req["code"] not in (2, 3) or not b.data:
             continue
-        prev = [d for d in dumps if d.t_end <= b.t_start]
+        prev = [(d, ds_, dk) for d, ds_, dk in all_dumps if d.t_end <= b.t_start]
         wrote = True
         label = f"{ARROW[b.ex.dir]} {b.ex.method} `{b.ex.path}` at {fmt_s(b.t_start - sess.t0)} s ({len(b.data)} B)"
         if not prev:
             w(f"- {label}: no earlier dump to compare with")
             continue
-        dump = prev[-1]
-        k = dumps.index(dump) + 1
+        dump, dsess, dk = prev[-1]
+        k = f"{dk}" if dsess == sess.index else f"{dsess}.{dk}"
         dl, ds, rl, rs = [], [], [], []
         walk(dump.data, 1, (), dl, ds)
         walk(b.data, 1, (), rl, rs)
@@ -1564,7 +1613,7 @@ def relations(w, sess, an, att):
     if not band:
         w("- None.")
     for ex in band[:60]:
-        w(f"- {fmt_s(ex.t - sess.t0)} s `{ex.method} {ex.path}`" + (f" query keys {', '.join(k for k, _, _ in ex.queries)}" if ex.queries else "") +
+        w(f"- {fmt_s(ex.t - sess.t0)} s `{ex.method} {ex.path}`" + (f" query keys {', '.join(query_text(k, '', False) if not h else k for k, _, h in ex.queries)}" if ex.queries else "") +
           f", request {len(ex.req['payload'])} B" +
           (f"; phone answered {code_name(ex.resp['code'])} in {(ex.t_resp - ex.t) / 1e6:.2f} s, {len(ex.resp['payload'])} B" if ex.resp else "; no response"))
         if ex.req["payload"]:
@@ -1660,14 +1709,20 @@ def parse_int(s):
 
 
 def check_ignored(directory):
-    os.makedirs(directory, exist_ok=True)
+    """Returns the absolute directory, after git confirms it is ignored. Creates nothing when it is not."""
+    directory = os.path.abspath(directory)
+    parent = directory
+    while not os.path.isdir(parent):
+        parent = os.path.dirname(parent)
     probe = os.path.join(directory, "x.bin")
     try:
-        r = subprocess.run(["git", "-C", directory, "check-ignore", "-q", "--", probe], capture_output=True)
+        r = subprocess.run(["git", "-C", parent, "check-ignore", "-q", "--", probe], capture_output=True)
     except OSError:
         raise DecodeError("git is required to verify that --plaintext-dir is ignored") from None
     if r.returncode != 0:
-        raise DecodeError("--plaintext-dir is not ignored by git (add it to .gitignore, or use the captures/ folder); refusing")
+        raise DecodeError("--plaintext-dir is not inside a git repository that ignores it (use the gitignored captures/ folder); refusing")
+    os.makedirs(directory, exist_ok=True)
+    return directory
 
 
 def write_plaintext(directory, sessions, analyses):
@@ -1692,14 +1747,17 @@ def main(argv=None):
                     help="read the band keys as JSON from stdin (the 1Password item JSON, or {primaryKey, secondaryKey, primaryKeyId, secondaryKeyId})")
     ap.add_argument("--out", help="write the report here instead of stdout (only after the leak scan passes)")
     ap.add_argument("--plaintext-dir", help="also write decrypted bodies here; must be ignored by git")
+    ap.add_argument("--body-hashes", action="store_true", help="print a truncated SHA-256 for each distinct body of 64 bytes or more")
     ap.add_argument("--conn", type=parse_int, help="HCI connection handle of the Air (default: auto-detect)")
     ap.add_argument("--tx-handle", type=parse_int, help="ATT handle the phone writes Gattlink to (ABBAFF01)")
     ap.add_argument("--rx-handle", type=parse_int, help="ATT handle the band notifies on (ABBAFF02)")
     args = ap.parse_args(argv)
 
+    global SHOW_HASHES
+    SHOW_HASHES = args.body_hashes
     KEYS.update(load_keys(sys.stdin))
     if args.plaintext_dir:
-        check_ignored(args.plaintext_dir)
+        args.plaintext_dir = check_ignored(args.plaintext_dir)
 
     att = AttEvents()
     truncated = False
@@ -1710,9 +1768,9 @@ def main(argv=None):
         att.feed(t, rtype, payload)
     if att.first_t is None:
         raise DecodeError("the trace has no records")
-    link = choose_link(att, args)
-    sessions, garbage = build_sessions(link)
-    report, analyses = make_report(att, link, sessions, garbage, args)
+    links, notes, unused = find_links(att, args)
+    sessions, garbage = build_sessions(links)
+    report, analyses = make_report(att, links, notes, unused, sessions, garbage, args)
     if truncated:
         report = report.replace("## Trace\n", "## Trace\n\n- WARNING: the last record is cut off.\n", 1)
     hits = leak_scan(report, leak_needles(KEYS, sessions, att.addresses))

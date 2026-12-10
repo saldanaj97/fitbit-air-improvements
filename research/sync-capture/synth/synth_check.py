@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -90,9 +91,11 @@ def main():
         sys.exit(1)
 
     # sessions
-    check("two DTLS sessions found (main + BOOTSTRAP)", "- DTLS sessions: 2." in report)
+    check("three DTLS sessions found on two links (main, then BOOTSTRAP and main again after a reconnect)",
+          "- DTLS sessions: 3." in report and "connection handle 0x0043, phone writes on attribute handle 0x0042, band notifies on 0x0044" in report)
     s1 = section(report, "## Session 1")
     s2 = section(report, "## Session 2")
+    s3 = section(report, "## Session 3")
     check("session 1: both Finished messages verified", "- Finished: band verified, phone verified." in s1)
     check("session 1: secondary key slot selected, MD identity, no key ID or identity printed",
           "PSK identity: MD (key slot: secondary)." in s1)
@@ -102,6 +105,12 @@ def main():
     check("session 2: BOOTSTRAP identity reported and skipped",
           "PSK identity: BOOTSTRAP." in s2 and "reported and skipped" in s2 and "CoAP messages decoded: 0" in s2
           and "Finished: band not checked, phone not checked" in s2)
+
+    check("session 3 (after the reconnect): both Finished verified, dumps decoded",
+          "- Finished: band verified, phone verified." in s3 and "CoAP messages decoded: 72" in s3)
+    cross = section(report, "### Dumps in different sessions")
+    check("a dump in a later session is compared with the last dump of an earlier session (250 of 270)",
+          "Dump 3.1 vs previous dump 1.2" in cross and "f2: 250 of 270 elements" in cross and "20 new" in cross, cross[:200])
 
     # exchanges: exact methods and paths
     table = section(report, "### Session 1 exchanges")
@@ -115,20 +124,37 @@ def main():
     gens = [dump_body(1), dump_body(2)]
     want_blocks = [-(-len(g) // BLOCK) for g in gens]
     check("dumps arrive in Block2 with contiguous numbers 0..N-1 and the expected block count",
-          len(dump_rows) == 2 and all(f"response {n} blocks (num 0..{n - 1})" in r[10] for r, n in zip(dump_rows, want_blocks)),
-          str([r[10] for r in dump_rows]))
+          len(dump_rows) == 2 and all(f"response {n} blocks (num 0..{n - 1})" in r[11] for r, n in zip(dump_rows, want_blocks)),
+          str([r[11] for r in dump_rows]))
     check("dump requests carry Block2 size 256 and a uint query value (shape only)",
           all("Block2 num=0" in r[5] and "size=256" in r[5] and r[4] == "since=<uint, 10 digits>" for r in dump_rows))
     check("session 1: band's POST /sync/request answered 2.04 Changed", any(r[3] == "`/sync/request`" and "2.04 Changed" in r[7] for r in rows))
+    check("response options reported: ETag, Block2 num/M/size on dump responses",
+          all("ETag(2 B)" in r[8] and "Block2 num=0" in r[8] and "M=1" in r[8] and "size=256" in r[8] for r in dump_rows), str([r[8] for r in dump_rows]))
 
-    # reassembled bodies
-    structure = section(report, "### Session 1 protobuf structure (field numbers, wire types, counts, lengths; no values)")
+    # reassembled bodies: compared with the independently generated ones through the opt-in hashes and the plaintext files
+    check("default report prints no body hashes", "sha256" not in report)
+    plain = os.path.join(HERE, ".build", "plaintext-test")
+    shutil.rmtree(plain, ignore_errors=True)
+    rcp, repp, errp = decode(pklg, keys, "--body-hashes", "--plaintext-dir", plain)
+    structure = section(repp, "### Session 1 protobuf structure (field numbers, wire types, counts, lengths; no values)")
     m = re.search(r"GET /sync/dump response\*\*.*?sha256 ([0-9a-f, ]+)", structure)
     got = sorted(x.strip() for x in m.group(1).split(",")) if m else []
     want = sorted(hashlib.sha256(g).hexdigest()[:16] for g in gens)
-    check("reassembled Block2 bodies match the generated bodies (SHA-256)", got == want, f"{got} vs {want}")
+    check("reassembled Block2 bodies match the generated bodies (SHA-256 in the report)", rcp == 0 and got == want, f"{got} vs {want}")
+    files = sorted(os.listdir(plain)) if os.path.isdir(plain) else []
+    dump_files = [f for f in files if f.startswith("s1-") and "sync_dump" in f]
+    contents = [open(os.path.join(plain, f), "rb").read() for f in dump_files]
+    check("--plaintext-dir (gitignored) writes the decrypted dump bodies, byte-equal to the generated ones",
+          sorted(contents) == sorted(gens) and len(dump_files) == 2, str(files))
+    check("--plaintext-dir files are mode 0600", all(os.stat(os.path.join(plain, f)).st_mode & 0o777 == 0o600 for f in files) and files != [])
+    shutil.rmtree(plain, ignore_errors=True)
+    refuse = os.path.join(work, "not-ignored")
+    rcr, outr, errr = decode(pklg, keys, "--plaintext-dir", refuse)
+    check("--plaintext-dir outside an ignoring git repo is refused (exit 1) and not created",
+          rcr == 1 and "refusing" in errr and outr == "" and not os.path.exists(refuse), f"rc={rcr} {errr.strip()[:100]}")
     check("dump structure: f1 varint x1, f2 len x270 containing f1/f2 varint and f3 fixed32",
-          all(s in structure for s in ("f2 len x270", "f1 varint x270", "f3 fixed32 x270")))
+          all(s_ in structure for s_ in ("f2 len x270", "f1 varint x270", "f3 fixed32 x270")))
 
     # relations
     rel = section(report, "### Session 1 relations (no values)")
@@ -139,6 +165,7 @@ def main():
           f"f2: {RECORDS - ADVANCE} of {RECORDS} elements also in the previous dump" in rel
           and f"{ADVANCE} new" in rel and f"elements 0..{RECORDS - ADVANCE - 1} here are {ADVANCE}..{RECORDS - 1} before" in rel)
     check("repeated GET /sync/dump: query value greater than the previous one", "since greater" in rel)
+    check("repeated GET /sync/dump: response ETag compared (differs in value, greater than the previous)", "response ETag greater" in rel)
     check("timestamp-like leaves reported as paths with relative minutes only",
           "response GET /sync/dump f2[*].f1: 540 value(s) as Unix s" in rel and "min" in rel)
     check("band-initiated request: phone answer and next request reported",
@@ -151,12 +178,12 @@ def main():
     # handles
     check("handles auto-detected without discovery: connection 0x0040, write 0x0042, notify 0x0044",
           "found by auto-detected: connection handle 0x0040, phone writes on attribute handle 0x0042, band notifies on 0x0044" in report)
-    check("noise connection ignored", "1 other connection(s) with ATT traffic carried no usable datagrams" in report)
+    check("noise connection reported as unused", "1 other connection(s) with ATT traffic carried no usable datagrams" in report)
     rc2, rep2, _ = decode(os.path.join(work, "synth-disc.pklg"), keys)
     check("handles taken from ATT discovery when the trace has it (ABBAFF01/ABBAFF02)",
           rc2 == 0 and "found by discovery (ABBAFF01/ABBAFF02): connection handle 0x0040, phone writes on attribute handle 0x0042, band notifies on 0x0044" in rep2)
     rc3, rep3, _ = decode(pklg, keys, "--conn", "0x40", "--tx-handle", "0x42", "--rx-handle", "0x44")
-    check("--conn/--tx-handle/--rx-handle overrides work", rc3 == 0 and "found by command-line override" in rep3 and "- DTLS sessions: 2." in rep3)
+    check("--conn/--tx-handle/--rx-handle overrides work", rc3 == 0 and "found by command-line override" in rep3 and "- DTLS sessions: 1." in rep3)
     rc4, rep4, err4 = decode(pklg, keys, "--tx-handle", "0x99")
     check("a wrong handle override fails with a clear error", rc4 == 1 and err4.startswith("error: no connection carries Gattlink"))
 
@@ -190,6 +217,14 @@ def main():
           and re.search(r"band→phone [1-9][0-9]*, phone→band [1-9]", s6) is not None)
     check("a wrong key never produces plaintext structure", "/sync/dump" not in rep6)
 
+    # lost and repeated Gattlink packets
+    rcl, repl, errl = decode(os.path.join(work, "synth-lossy.pklg"), keys)
+    check("lossy trace: retransmissions dropped, the gap reported (not filled in), no crash",
+          rcl == 0 and re.search(r"Gattlink band→phone \(link 1\): .*?[1-9][0-9]* retransmissions dropped \(0 with a different payload\), 1 gaps \(1 packets lost\)", repl) is not None
+          and re.search(r"Gattlink phone→band \(link 1\): .*?[1-9][0-9]* retransmissions dropped", repl) is not None, errl.strip()[:150])
+    check("lossy trace: the handshake still verifies and the lost record is not invented",
+          "- Finished: band verified, phone verified." in section(repl, "## Session 1") and "INCOMPLETE" in repl)
+
     # malformed input never crashes
     data = open(pklg, "rb").read()
     garbage = os.path.join(work, "garbage.pklg")
@@ -209,6 +244,10 @@ def main():
     rc9, _, err9 = decode(pklg, "not json")
     check("unreadable keys: clear error without echoing the input", rc9 == 1 and "not json" not in err9 and err9.startswith("error:"))
 
+    pl = os.path.join(work, "packetlogger.txt")
+    if os.path.exists(pl):
+        line = open(pl).read().strip()
+        results.insert(0, (not line.startswith("FAIL"), line))
     failed = [line for ok, line in results if not ok]
     header = ["# Synthetic end-to-end check", "",
               "Generated by `research/sync-capture/synth/run`. Everything here is synthetic: the keys, key IDs, identity and",

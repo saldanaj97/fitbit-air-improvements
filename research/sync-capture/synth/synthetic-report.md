@@ -8,28 +8,37 @@ Gattlink; `make_pklg.py` wrote their packets as a PacketLogger trace; `sync_capt
 ## Results
 
 ```
+PASS: packetlogger convert parses the synthetic .pklg (362 records, no errors)
 PASS: decoder exits 0 on the synthetic trace
-PASS: two DTLS sessions found (main + BOOTSTRAP)
+PASS: three DTLS sessions found on two links (main, then BOOTSTRAP and main again after a reconnect)
 PASS: session 1: both Finished messages verified
 PASS: session 1: secondary key slot selected, MD identity, no key ID or identity printed
 PASS: session 1: extended master secret negotiated, cipher TLS_PSK_WITH_AES_128_CCM
 PASS: session 1: no decrypt failures
 PASS: session 2: BOOTSTRAP identity reported and skipped
+PASS: session 3 (after the reconnect): both Finished verified, dumps decoded
+PASS: a dump in a later session is compared with the last dump of an earlier session (250 of 270)
 PASS: session 1: exact methods and paths
 PASS: dumps arrive in Block2 with contiguous numbers 0..N-1 and the expected block count
 PASS: dump requests carry Block2 size 256 and a uint query value (shape only)
 PASS: session 1: band's POST /sync/request answered 2.04 Changed
-PASS: reassembled Block2 bodies match the generated bodies (SHA-256)
+PASS: response options reported: ETag, Block2 num/M/size on dump responses
+PASS: default report prints no body hashes
+PASS: reassembled Block2 bodies match the generated bodies (SHA-256 in the report)
+PASS: --plaintext-dir (gitignored) writes the decrypted dump bodies, byte-equal to the generated ones
+PASS: --plaintext-dir files are mode 0600
+PASS: --plaintext-dir outside an ignoring git repo is refused (exit 1) and not created
 PASS: dump structure: f1 varint x1, f2 len x270 containing f1/f2 varint and f3 fixed32
 PASS: PUT body leaf equals the last element of the previous dump (f1 == dump 1 f2[last].f1)
 PASS: small constant in the PUT body (f2 = 1) is not reported as a match
 PASS: dump 2 overlaps dump 1 by exactly 250 of 270 elements
 PASS: repeated GET /sync/dump: query value greater than the previous one
+PASS: repeated GET /sync/dump: response ETag compared (differs in value, greater than the previous)
 PASS: timestamp-like leaves reported as paths with relative minutes only
 PASS: band-initiated request: phone answer and next request reported
 PASS: gate answers: PUT path after dump 1, none after dump 2, overlap, /sync/request answer
 PASS: handles auto-detected without discovery: connection 0x0040, write 0x0042, notify 0x0044
-PASS: noise connection ignored
+PASS: noise connection reported as unused
 PASS: handles taken from ATT discovery when the trace has it (ABBAFF01/ABBAFF02)
 PASS: --conn/--tx-handle/--rx-handle overrides work
 PASS: a wrong handle override fails with a clear error
@@ -40,6 +49,8 @@ PASS: report has no absolute times (no year/date strings, no 10-digit Unix times
 PASS: in-process leak scan aborts (exit 2), prints nothing and writes no file when the report would contain a key ID
 PASS: a wrong key fails the Finished check (FAILED for both sides), counts tag failures and decodes no CoAP
 PASS: a wrong key never produces plaintext structure
+PASS: lossy trace: retransmissions dropped, the gap reported (not filled in), no crash
+PASS: lossy trace: the handshake still verifies and the lost record is not invented
 PASS: random bytes: no traceback
 PASS: a truncated trace: no traceback
 PASS: a trace with corrupted bytes: no traceback
@@ -47,7 +58,7 @@ PASS: random bytes: clear error, exit 1
 PASS: unreadable keys: clear error without echoing the input
 ```
 
-37 of 37 assertions passed.
+48 of 48 assertions passed.
 
 ---
 
@@ -57,24 +68,40 @@ Structure only: no payload bytes, keys, key IDs, identities, device addresses or
 
 ## Trace
 
-- Duration: 23.47 s; 870 records (3 HCI events, 256 ACL sent, 610 ACL received, 1 other).
-- ATT: 83 writes, 136 notifications. Malformed ACL/L2CAP: 0.
+- Duration: 33.73 s; 1579 records (5 HCI events, 463 ACL sent, 1110 ACL received, 1 other).
+- ATT: 138 writes, 218 notifications. Malformed ACL/L2CAP: 0.
 - Gattlink link found by auto-detected: connection handle 0x0040, phone writes on attribute handle 0x0042, band notifies on 0x0044
+- Gattlink phone→band (link 1): 55 packets (38 data, 15 ack-only, reset requests 1, reset completes 1), 0 retransmissions dropped (0 with a different payload), 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 38 IPv4 datagrams (38 UDP/5684, 0 other).
+- Gattlink band→phone (link 1): 82 packets (72 data, 8 ack-only, reset requests 1, reset completes 1), 0 retransmissions dropped (0 with a different payload), 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 38 IPv4 datagrams (38 UDP/5684, 0 other).
+- Gattlink link found by auto-detected: connection handle 0x0043, phone writes on attribute handle 0x0042, band notifies on 0x0044
+- Gattlink phone→band (link 2): 61 packets (41 data, 16 ack-only, reset requests 2, reset completes 2), 0 retransmissions dropped (0 with a different payload), 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 41 IPv4 datagrams (41 UDP/5684, 0 other).
+- Gattlink band→phone (link 2): 88 packets (75 data, 9 ack-only, reset requests 2, reset completes 2), 0 retransmissions dropped (0 with a different payload), 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 41 IPv4 datagrams (41 UDP/5684, 0 other).
 - 1 other connection(s) with ATT traffic carried no usable datagrams.
-- Gattlink phone→band: 61 packets (41 data, 16 ack-only, reset requests 2, reset completes 2), 0 retransmissions dropped, 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 41 IPv4 datagrams (41 UDP/5684, 0 other).
-- Gattlink band→phone: 88 packets (75 data, 9 ack-only, reset requests 2, reset completes 2), 0 retransmissions dropped, 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 41 IPv4 datagrams (41 UDP/5684, 0 other).
-- DTLS sessions: 2.
+- DTLS sessions: 3.
 
 ## Gate answers
 
 ### Session 1
 
-- Dump 1: 4282 bytes in 17 blocks, 0.03 s from request to last block (160087 B/s)
-- Dump 2: 4282 bytes in 17 blocks, 0.03 s from request to last block (154540 B/s)
+- Dump 1: 4282 bytes in 17 blocks, 0.03 s from request to last block (167560 B/s)
+- Dump 2: 4282 bytes in 17 blocks, 0.03 s from request to last block (167659 B/s)
 - After dump 1, phone→band writes: PUT /sync/ack-synthetic (8 B) → 2.04 Changed
 - After dump 2: no phone→band PUT/POST/DELETE within 60 s
 - Dump 2 vs dump 1: bodies differ; f2: 250 of 270 elements also in the previous dump (93%), 20 new, previous had 270; longest aligned run 250 (elements 0..249 here are 20..269 before)
 - Band `POST /sync/request` at 0.00 s: phone answered 2.04 Changed, latency 0.00 s; phone then asked for: GET /sync/dump (+0.00 s), PUT /sync/ack-synthetic (+0.03 s), GET /sync/dump (+0.03 s)
+
+### Session 3
+
+- Dump 1: 4282 bytes in 17 blocks, 0.03 s from request to last block (168662 B/s)
+- Dump 2: 4282 bytes in 17 blocks, 0.03 s from request to last block (167246 B/s)
+- After dump 1, phone→band writes: PUT /sync/ack-synthetic (8 B) → 2.04 Changed
+- After dump 2: no phone→band PUT/POST/DELETE within 60 s
+- Dump 2 vs dump 1: bodies differ; f2: 250 of 270 elements also in the previous dump (93%), 20 new, previous had 270; longest aligned run 250 (elements 0..249 here are 20..269 before)
+- Band `POST /sync/request` at 0.00 s: phone answered 2.04 Changed, latency 0.00 s; phone then asked for: GET /sync/dump (+0.00 s), PUT /sync/ack-synthetic (+0.03 s), GET /sync/dump (+0.03 s)
+
+### Dumps in different sessions
+
+- Dump 3.1 vs previous dump 1.2 (30 s apart): bodies differ; f2: 250 of 270 elements also in the previous dump (93%), 20 new, previous had 270; longest aligned run 250 (elements 20..269 here are 0..249 before)
 
 ## Session 1
 
@@ -89,12 +116,12 @@ Structure only: no payload bytes, keys, key IDs, identities, device addresses or
 
 ### Session 1 exchanges
 
-| t (s) | from | request | path | query | options | req B | response | resp B | latency (s) | blocks |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 0.00 | band→phone | CON POST | `/sync/request` | - | - | 8 | ACK 2.04 Changed | 0 | 0.00 | - |
-| 0.00 | phone→band | CON GET | `/sync/dump` | since=<uint, 10 digits> | Block2 num=0 M=0 size=256 | 0 | ACK 2.05 Content | 256 | 0.03 | response 17 blocks (num 0..16), 4282 B total, 0.03 s, gaps 0.00..0.00 s |
-| 0.03 | phone→band | CON PUT | `/sync/ack-synthetic` | - | - | 8 | ACK 2.04 Changed | 0 | 0.00 | - |
-| 0.03 | phone→band | CON GET | `/sync/dump` | since=<uint, 10 digits> | Block2 num=0 M=0 size=256 | 0 | ACK 2.05 Content | 256 | 0.03 | response 17 blocks (num 0..16), 4282 B total, 0.03 s, gaps 0.00..0.00 s |
+| t (s) | from | request | path | query | request options | req B | response | response options | resp B | latency (s) | blocks |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0.00 | band→phone | CON POST | `/sync/request` | - | - | 8 | ACK 2.04 Changed | - | 0 | 0.00 | - |
+| 0.00 | phone→band | CON GET | `/sync/dump` | since=<uint, 10 digits> | Block2 num=0 M=0 size=256 | 0 | ACK 2.05 Content | ETag(2 B), Block2 num=0 M=1 size=256 | 256 | 0.03 | response 17 blocks (num 0..16), 4282 B total, 0.03 s, gaps 0.00..0.00 s |
+| 0.03 | phone→band | CON PUT | `/sync/ack-synthetic` | - | - | 8 | ACK 2.04 Changed | - | 0 | 0.00 | - |
+| 0.03 | phone→band | CON GET | `/sync/dump` | since=<uint, 10 digits> | Block2 num=0 M=0 size=256 | 0 | ACK 2.05 Content | ETag(2 B), Block2 num=0 M=1 size=256 | 256 | 0.03 | response 17 blocks (num 0..16), 4282 B total, 0.03 s, gaps 0.00..0.00 s |
 
 ### Session 1 protobuf structure (field numbers, wire types, counts, lengths; no values)
 
@@ -107,7 +134,7 @@ f2 len x1 len 4, message x1
   f2 varint x1 (1 B)
 ```
 
-**phone→band GET /sync/dump response**, 4282 B (17 blocks), seen 2x, sha256 ade0110005a9f562, 1393981b61ad8467
+**phone→band GET /sync/dump response**, 4282 B (17 blocks), seen 2x
 
 ```
 f1 varint x1 (1 B)
@@ -129,7 +156,7 @@ f2 varint x1 (1 B)
 **Repeated requests to the same path**
 
 - phone→band GET `/sync/dump` ×2:
-  - 1 consecutive pair(s): since greater
+  - 1 consecutive pair(s): since greater, response ETag greater
 
 **Write bodies vs the most recent `/sync/dump` response**
 
@@ -162,4 +189,80 @@ f2 varint x1 (1 B)
 - Decrypt failures (bad tag, never output): band→phone 0, phone→band 0; duplicate records skipped: 0; undecryptable: 4 (no keys (handshake not seen, BOOTSTRAP, or unknown key): 4).
 - Note: BOOTSTRAP identity: reported and skipped (not decrypted)
 - CoAP messages decoded: 0 (0 application-data records; 0 not CoAP). Duplicate CoAP messages skipped: 0.
+
+## Session 3
+
+- Starts at 32.47 s into the trace; lasts 0.06 s.
+- PSK identity: MD (key slot: secondary).
+- Cipher suite 0xC0A4; extended master secret negotiated; HelloVerifyRequest not used.
+- Finished: band verified, phone verified.
+- Handshake took 0.00 s (first ClientHello to the band's Finished).
+- Records: band→phone ApplicationData x36, band→phone ChangeCipherSpec x1, band→phone Handshake x3, phone→band ApplicationData x36, phone→band ChangeCipherSpec x1, phone→band Handshake x3.
+- Decrypt failures (bad tag, never output): band→phone 0, phone→band 0; duplicate records skipped: 0; undecryptable: 0.
+- CoAP messages decoded: 72 (72 application-data records; 0 not CoAP). Duplicate CoAP messages skipped: 0.
+
+### Session 3 exchanges
+
+| t (s) | from | request | path | query | request options | req B | response | response options | resp B | latency (s) | blocks |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0.00 | band→phone | CON POST | `/sync/request` | - | - | 8 | ACK 2.04 Changed | - | 0 | 0.00 | - |
+| 0.00 | phone→band | CON GET | `/sync/dump` | since=<uint, 10 digits> | Block2 num=0 M=0 size=256 | 0 | ACK 2.05 Content | ETag(2 B), Block2 num=0 M=1 size=256 | 256 | 0.03 | response 17 blocks (num 0..16), 4282 B total, 0.03 s, gaps 0.00..0.00 s |
+| 0.03 | phone→band | CON PUT | `/sync/ack-synthetic` | - | - | 8 | ACK 2.04 Changed | - | 0 | 0.00 | - |
+| 0.03 | phone→band | CON GET | `/sync/dump` | since=<uint, 10 digits> | Block2 num=0 M=0 size=256 | 0 | ACK 2.05 Content | ETag(2 B), Block2 num=0 M=1 size=256 | 256 | 0.03 | response 17 blocks (num 0..16), 4282 B total, 0.03 s, gaps 0.00..0.00 s |
+
+### Session 3 protobuf structure (field numbers, wire types, counts, lengths; no values)
+
+**band→phone POST /sync/request request**, 8 B
+
+```
+f1 varint x1 (1 B)
+f2 len x1 len 4, message x1
+  f1 varint x1 (1 B)
+  f2 varint x1 (1 B)
+```
+
+**phone→band GET /sync/dump response**, 4282 B (17 blocks), seen 2x
+
+```
+f1 varint x1 (1 B)
+f2 len x270 len 13..14, message x270
+  f1 varint x270 (5 B)
+  f2 varint x270 (1..2 B)
+  f3 fixed32 x270
+```
+
+**phone→band PUT /sync/ack-synthetic request**, 8 B
+
+```
+f1 varint x1 (5 B)
+f2 varint x1 (1 B)
+```
+
+### Session 3 relations (no values)
+
+**Repeated requests to the same path**
+
+- phone→band GET `/sync/dump` ×2:
+  - 1 consecutive pair(s): since greater, response ETag greater
+
+**Write bodies vs the most recent `/sync/dump` response**
+
+- band→phone POST `/sync/request` at 0.00 s (8 B): 0 match(es) among 0 qualifying leaf value(s).
+- phone→band PUT `/sync/ack-synthetic` at 0.03 s (8 B): 1 match(es) among 1 qualifying leaf value(s):
+  - `PUT /sync/ack-synthetic f1 == dump 1 f2[last].f1 (varint)`
+
+**Consecutive `/sync/dump` bodies**
+
+- Dump 2 vs 1: bodies differ; f2: 250 of 270 elements also in the previous dump (93%), 20 new, previous had 270; longest aligned run 250 (elements 0..249 here are 20..269 before)
+
+**Timestamp-like values** (varint/fixed within 2 years of the message time as Unix seconds or ms; minutes relative to the message time, negative = in the past)
+
+- request PUT /sync/ack-synthetic f1: 1 value(s) as Unix s, -31.5..-31.5 min
+- response GET /sync/dump f2[*].f1: 540 value(s) as Unix s, -300.5..-11.5 min
+
+**Band-initiated requests**
+
+- 0.00 s `POST /sync/request`, request 8 B; phone answered 2.04 Changed in 0.00 s, 0 B
+  - request structure: f1 varint x1 (1 B) / f2 len x1 len 4, message x1 / f1 varint x1 (1 B) / f2 varint x1 (1 B)
+  - phone requested next within 10 s: GET `/sync/dump` (+0.00 s), PUT `/sync/ack-synthetic` (+0.03 s), GET `/sync/dump` (+0.03 s)
 
