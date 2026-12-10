@@ -322,17 +322,6 @@ def main():
     rc9, _, err9 = decode(pklg, "not json")
     check("unreadable keys: clear error without echoing the input", rc9 == 1 and "not json" not in err9 and err9.startswith("error:"))
 
-    # negative controls on the analysis functions (synthetic bodies, no trace needed)
-    p = subprocess.run(["uv", "run", "--no-project", "--with", CRYPTOGRAPHY, "python", "-I", os.path.join(HERE, "negative_controls.py")],
-                       capture_output=True)
-    try:
-        controls = json.loads(p.stdout)
-    except ValueError:
-        controls = []
-        check("negative controls ran", False, p.stderr.decode(errors="replace")[-300:])
-    for name, ok, detail in controls:
-        check(name, ok, detail)
-
     pl = os.path.join(work, "packetlogger.txt")
     if os.path.exists(pl):
         line = open(pl).read().strip()

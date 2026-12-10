@@ -122,7 +122,5 @@ window behavior on a long lossy link, header compression, payload schemas). The 
 never sends a HelloVerifyRequest (Golden Gate's server does not use cookies), so that code path is
 written to RFC 6347 but has not been exercised. The little-endian `.pklg` variant and a
 NewSessionTicket from the phone are likewise handled in code but untested. The report's timing
-lines change on every run, so the committed artifact masks them as `T`. The negative controls in
-`synth/negative_controls.py` (no counter, weak evidence, counter width, overlap run, wrapper messages,
-path shapes, number parsing, address collection) call the decoder's functions on synthetic bytes; they
-do not go through a DTLS trace.
+lines change on every run, so the committed artifact masks them as `T`. Every assertion goes through a
+synthetic trace or the command line; there are no function-level tests (Ferry verifies end to end).

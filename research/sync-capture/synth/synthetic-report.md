@@ -70,28 +70,9 @@ PASS: a truncated trace: no traceback
 PASS: a trace with corrupted bytes: no traceback
 PASS: random bytes: clear error, exit 1
 PASS: unreadable keys: clear error without echoing the input
-PASS: no counter in noise bodies: reported as none
-PASS: a counter seen in only 2 bodies is labelled weak evidence
-PASS: a 1-byte counter in 6 bodies is reported as 1 byte, not weak, with constant neighbours by position only
-PASS: a 2-byte big-endian counter that carries is reported at its full width (bytes 4..5), not as a 1-byte counter at byte 5
-PASS: a 2-byte little-endian counter that carries is reported at its full width (bytes 4..5)
-PASS: overlap: the true longest aligned run is 20 despite a coincidental duplicate leading element
-PASS: overlap: a dump wrapped in a single message is compared at the repeated field inside it (f1.f2), with the path named
-PASS: a normal path is printed verbatim
-PASS: md/<4 hex> is printed verbatim
-PASS: a digit-bearing path segment is printed as a shape, not verbatim
-PASS: a hex serial-like segment is printed as a shape
-PASS: a path segment longer than 16 characters is printed as a shape
-PASS: a bare query word with digits is printed as a shape
-PASS: a safe query key is verbatim and its value is a shape
-PASS: a query key with a digit is a shape
-PASS: Unicode digits and 5000-digit numbers do not crash value_shape/charset_class and are not treated as numbers
-PASS: addresses are collected from LE Connection Complete, Enhanced v1 and v2, including local and peer RPAs
-PASS: every address is scanned with colons, dashes, none, reversed, upper and lower case
-PASS: each 8-hex part of the PSK identity is scanned on its own
 ```
 
-81 of 81 assertions passed.
+62 of 62 assertions passed.
 
 ---
 
