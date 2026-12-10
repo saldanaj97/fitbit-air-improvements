@@ -11,6 +11,11 @@ public enum BandUUIDs {
     public static var trackerService: CBUUID { CBUUID(string: "ABBAFF00-E56A-484C-B832-8B17CF6CBFE8") }
     public static var trackerServiceShort: CBUUID { CBUUID(string: "FD62") }
 
+    /// Golden Gate tracker channel, named by direction: the phone writes `ABBAFF01` (write
+    /// without response) and the band notifies on `ABBAFF02`.
+    public static var trackerToBand: CBUUID { CBUUID(string: "ABBAFF01-E56A-484C-B832-8B17CF6CBFE8") }
+    public static var trackerFromBand: CBUUID { CBUUID(string: "ABBAFF02-E56A-484C-B832-8B17CF6CBFE8") }
+
     /// Services that identify a band already connected by another app (e.g. Google Health).
     /// Heart Rate is left out: any HR strap the phone is connected to would match it.
     public static var bandServices: [CBUUID] { [trackerService, trackerServiceShort] }
