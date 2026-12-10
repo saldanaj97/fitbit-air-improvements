@@ -1,0 +1,23 @@
+# Isolated mitmproxy environment and its patched sources
+.venv/
+
+# Throwaway CA and any mitmproxy config/state
+.mitm-confdir/
+*.cer
+*.pem
+*.p12
+
+# Captured keys and any capture artifacts — NEVER commit these
+captures/
+keys/
+*.key
+*.keys.json
+device-keys*.json
+status.jsonl
+
+# mitmproxy source backups left by the patcher
+*.orig
+
+# Python bytecode
+__pycache__/
+*.pyc
