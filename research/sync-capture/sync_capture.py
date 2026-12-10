@@ -117,7 +117,8 @@ class AttEvents:
         self.gen = Counter()                 # connection handle -> disconnection count
         self.streams = defaultdict(list)     # (conn, attr handle, 'w'|'n') -> [(t, value)]
         self.discovery = {}                  # conn -> {'tx': handle, 'rx': handle}
-        self.addresses = set()               # 6-byte addresses seen in connection events
+        self.addresses = set()               # 6-byte addresses seen in connection events (peer, local and peer RPAs)
+        self.handle_addrs = defaultdict(set)  # connection handle -> addresses announced for it
         self.first_t = None
         self.last_t = None
         self.entries = 0
@@ -143,16 +144,25 @@ class AttEvents:
             return
         code, plen = p[0], p[1]
         params = p[2:2 + plen]
-        if code == 0x3E and len(params) >= 12 and params[0] in (0x01, 0x0A):    # LE (enhanced) connection complete
-            if params[1] == 0 and params[0] == 0x01:
-                self.addresses.add(bytes(params[6:12]))
-            elif params[0] == 0x0A and len(params) >= 12:
-                self.addresses.add(bytes(params[6:12]))
+        if code == 0x3E and params:                                              # LE meta event
+            sub = params[0]
+            if sub in (0x01, 0x0A, 0x29) and len(params) >= 12:                 # connection complete, enhanced v1, enhanced v2
+                handle = int.from_bytes(params[2:4], "little") & 0x0FFF
+                self.remember(handle, params[6:12])                              # peer address
+                if sub in (0x0A, 0x29) and len(params) >= 24:
+                    self.remember(handle, params[12:18])                         # local resolvable private address
+                    self.remember(handle, params[18:24])                         # peer resolvable private address
         elif code == 0x03 and len(params) >= 9:                                  # connection complete (BR/EDR)
-            self.addresses.add(bytes(params[3:9]))
+            self.remember(int.from_bytes(params[1:3], "little") & 0x0FFF, params[3:9])
         elif code == 0x05 and len(params) >= 3:                                  # disconnection complete
             handle = int.from_bytes(params[1:3], "little") & 0x0FFF
             self.gen[handle] += 1
+
+    def remember(self, handle, addr):
+        addr = bytes(addr)
+        if len(addr) == 6 and addr != b"\x00" * 6:
+            self.addresses.add(addr)
+            self.handle_addrs[handle].add(addr)
 
     def acl(self, t, sent, p):
         self.stats["acl_sent" if sent else "acl_received"] += 1
@@ -468,9 +478,12 @@ class Session:
             key = (direction, seq)
             if key in self.done_seqs:
                 continue
-            e = self.frags.setdefault(key, {"type": mtype, "length": length, "parts": {}, "t": t})
+            e = self.frags.setdefault(key, {"type": mtype, "length": length, "parts": {}, "t": t, "have": 0})
+            e["have"] += len(part) - len(e["parts"].get(off, b""))
             e["parts"][off] = part
-            covered, expect = 0, 0
+            if e["have"] < length:           # not enough bytes yet: no need to check coverage
+                continue
+            expect = 0
             for o in sorted(e["parts"]):
                 if o > expect:
                     break
@@ -769,8 +782,45 @@ def opt_uint(v):
     return int.from_bytes(v, "big")
 
 
+def is_num(v):
+    """Short ASCII decimal only: str.isdigit() accepts Unicode digits, and int() refuses very long strings."""
+    return re.fullmatch(r"[0-9]{1,18}", v) is not None
+
+
+SAFE_WORD = re.compile(r"[a-z\-]{1,16}")
+
+
+def value_shape(val):
+    if val == "":
+        return "<empty>"
+    if is_num(val):
+        return f"<uint, {len(val)} digits>"
+    if re.fullmatch(r"[0-9a-fA-F]+", val):
+        return f"<hex, {len(val)} chars>"
+    if re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", val):
+        return f"<number, {len(val)} chars>"
+    if re.fullmatch(r"[A-Za-z0-9_\-]+", val):
+        return f"<token, {len(val)} chars>"
+    return f"<text, {len(val)} chars>"
+
+
+def safe_word(w):
+    """Printed verbatim only when it is short lowercase letters or '-' (no digits); otherwise as a shape."""
+    return w if SAFE_WORD.fullmatch(w) else value_shape(w)
+
+
+def safe_path(segments):
+    out = []
+    for i, seg in enumerate(segments):
+        if i == 1 and segments[0] == "md" and re.fullmatch(r"[0-9a-f]{4}", seg):
+            out.append(seg)
+        else:
+            out.append(safe_word(seg))
+    return "/" + "/".join(out)
+
+
 def msg_path(m):
-    return "/" + "/".join(v.decode("utf-8", "replace") for n, v in m["opts"] if n == 11)
+    return safe_path([v.decode("utf-8", "replace") for n, v in m["opts"] if n == 11])
 
 
 def msg_queries(m):
@@ -783,25 +833,11 @@ def msg_queries(m):
     return out
 
 
-def value_shape(val):
-    if val == "":
-        return "<empty>"
-    if val.isdigit():
-        return f"<uint, {len(val)} digits>"
-    if re.fullmatch(r"[0-9a-fA-F]+", val):
-        return f"<hex, {len(val)} chars>"
-    if re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", val):
-        return f"<number, {len(val)} chars>"
-    if re.fullmatch(r"[A-Za-z0-9_\-]+", val):
-        return f"<token, {len(val)} chars>"
-    return f"<text, {len(val)} chars>"
-
-
 def query_text(k, v, has_equals):
-    """Query key with the value's shape only. A query item without '=' is a bare word: shown only if it looks like a name."""
+    """Query key (verbatim only if safe) with the value's shape only. A bare word follows the same rule."""
     if has_equals:
-        return f"{k}={value_shape(v)}"
-    return k if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.\-]{0,31}", k) else value_shape(k)
+        return f"{safe_word(k)}={value_shape(v)}"
+    return safe_word(k)
 
 
 def block_info(v):
@@ -1068,7 +1104,7 @@ class Body:
         self.role = role                # 'response' | 'request'
         self.ex = ex                    # first exchange
         self.exchanges = exchanges
-        self.data = b""
+        self.data = b""                 # bytearray while blocks are appended, bytes once reassemble() returns
         self.complete = True
         self.blocks = []                # (t, size, num, more, szx)
         self.t_start = ex.t
@@ -1098,6 +1134,7 @@ def reassemble(exchanges):
                     if cur is not None:
                         cur.complete = False
                     cur = Body("response", ex, [])
+                    cur.data = bytearray()
                     open_resp[key] = cur
                     bodies.append(cur)
                 elif cur is None or cur.blocks[-1][2] + 1 != num:
@@ -1109,7 +1146,7 @@ def reassemble(exchanges):
                     open_resp.pop(key, None)
                     continue
                 cur.exchanges.append(ex)
-                cur.data += ex.resp["payload"]
+                cur.data.extend(ex.resp["payload"])
                 cur.blocks.append((ex.t_resp, len(ex.resp["payload"]), num, more, szx))
                 cur.t_end = ex.t_resp
                 if not more:
@@ -1131,6 +1168,7 @@ def reassemble(exchanges):
                 cur = open_req.get(key)
                 if num == 0:
                     cur = Body("request", ex, [])
+                    cur.data = bytearray()
                     open_req[key] = cur
                     bodies.append(cur)
                 elif cur is None or cur.blocks[-1][2] + 1 != num:
@@ -1139,7 +1177,7 @@ def reassemble(exchanges):
                     open_req.pop(key, None)
                     continue
                 cur.exchanges.append(ex)
-                cur.data += ex.req["payload"]
+                cur.data.extend(ex.req["payload"])
                 cur.blocks.append((ex.t, len(ex.req["payload"]), num, more, szx))
                 cur.t_end = ex.t
                 if not more:
@@ -1147,6 +1185,8 @@ def reassemble(exchanges):
     for cur in list(open_resp.values()) + list(open_req.values()):
         if cur.blocks and cur.blocks[-1][3]:
             cur.complete = False
+    for b in bodies:
+        b.data = bytes(b.data)
     return bodies
 
 
@@ -1160,15 +1200,58 @@ def cmp_word(a, b):
     return "equal" if a == b else "greater" if a > b else "less"
 
 
-def top_elements(data):
-    fields = pb_parse(data)
-    if fields is None:
-        return None
+def length_delimited(fields):
     by_fn = defaultdict(list)
     for fn, wt, val, _ in fields:
         if wt == 2:
             by_fn[fn].append(val)
     return by_fn
+
+
+def wrapper_levels(data, max_depth=4):
+    """{path: {field: [length-delimited values]}} for the top level and every level reached through fields that occur
+    exactly once and hold a message (single-message wrappers), to a bounded depth. None if data is not protobuf."""
+    fields = pb_parse(data)
+    if fields is None:
+        return None
+    levels = {(): length_delimited(fields)}
+    frontier = [((), levels[()])]
+    for _ in range(max_depth):
+        nxt = []
+        for path, by_fn in frontier:
+            for fn, vals in by_fn.items():
+                if len(vals) != 1:
+                    continue
+                sub = looks_like_message(vals[0])
+                if sub:
+                    lvl = length_delimited(sub)
+                    levels[path + (fn,)] = lvl
+                    nxt.append((path + (fn,), lvl))
+        frontier = nxt
+    return levels
+
+
+def path_name(path):
+    return ".".join(f"f{n}" for n in path)
+
+
+def longest_common_run(ha, hb, cap=25_000_000):
+    """Longest common contiguous run of two hash lists: (length, start in a, start in b), or None above the size cap."""
+    if len(ha) * len(hb) > cap:
+        return None
+    pos = defaultdict(list)
+    for j, h in enumerate(hb):
+        pos[h].append(j)
+    best, prev = (0, 0, 0), {}
+    for i, h in enumerate(ha):
+        cur = {}
+        for j in pos.get(h, ()):
+            n = prev.get(j - 1, 0) + 1
+            cur[j] = n
+            if n > best[0]:
+                best = (n, i - n + 1, j - n + 1)
+        prev = cur
+    return best
 
 
 def entropy(data):
@@ -1187,7 +1270,7 @@ def is_opaque(b):
 def charset_class(v):
     if re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", v):
         return "UUID"
-    if v.isdigit():
+    if is_num(v):
         return "decimal"
     if re.fullmatch(r"[0-9a-fA-F]+", v):
         return "hex"
@@ -1203,7 +1286,10 @@ def shape(v):
 
 
 def counter_candidates(datas):
-    """Header fields (1/2/4 bytes, BE/LE, offsets 0..31) that grow by exactly 1 from each body to the next."""
+    """Header fields (1/2/4 bytes, BE/LE, offsets 0..31) that grow by the same small step (1..16) from each body to the next.
+    A field is kept only when its first and last byte both vary across the samples, so a counter whose upper bytes
+    happen to be constant is reported at its real width (the bytes that change), and one that carries into an upper
+    byte is reported with that byte included."""
     found = []
     if len(datas) < 2:
         return found
@@ -1215,16 +1301,36 @@ def counter_candidates(datas):
                 if any(len(d) < off + width for d in datas):
                     continue
                 vals = [int.from_bytes(d[off:off + width], order) for d in datas]
-                if all(b - a == 1 for a, b in zip(vals, vals[1:])):
-                    found.append((off, width, order))
-    covered = []
-    out = []
-    for off, width, order in sorted(found, key=lambda x: x[1]):      # narrower first; drop wider ones that contain one
-        if any(off <= o and o + w <= off + width for o, w, _ in covered):
-            continue
-        covered.append((off, width, order))
-        out.append((off, width, order))
-    return out
+                steps = {b - a for a, b in zip(vals, vals[1:])}
+                if len(steps) != 1 or not 1 <= min(steps) <= 16:
+                    continue
+                edges = (off, off + width - 1)
+                if all(len({d[pos] for d in datas}) > 1 for pos in edges):
+                    found.append((off, width, order, min(steps)))
+    return found
+
+
+def constant_neighbours(datas, off, width):
+    """Positions of the constant bytes directly before and after a field (contiguous runs, no values)."""
+    def const(pos):
+        return all(len(d) > pos for d in datas) and len({d[pos] for d in datas}) == 1
+    before, pos = [], off - 1
+    while pos >= 0 and const(pos):
+        before.append(pos)
+        pos -= 1
+    after, pos = [], off + width
+    while pos < 32 and const(pos):
+        after.append(pos)
+        pos += 1
+    def span(ps):
+        ps = sorted(ps)
+        return f"{ps[0]}" if len(ps) == 1 else f"{ps[0]}..{ps[-1]}"
+    bits = []
+    if before:
+        bits.append(f"before: {span(before)}")
+    if after:
+        bits.append(f"after: {span(after)}")
+    return "; ".join(bits) or "none"
 
 
 def header_map(datas):
@@ -1305,19 +1411,33 @@ def opaque_findings(sessions, analyses):
     if len(kinds) > 1:
         L.append(f"  - header map across all kinds (bytes 0..31): {render_map(header_map([i[3] for i in items]))}")
     cnt = [i for i in items if i[4]]
-    if len(cnt) >= 2:
-        cands = counter_candidates([i[3] for i in cnt])
-        spans = len({i[1] for i in cnt}) > 1
-        kinds_in = sorted({i[2].split(" ", 2)[1] for i in cnt})
+    groups = [("dump responses and PUT /sync/response bodies combined, in trace order", cnt)]
+    by_kind = defaultdict(list)
+    for it in cnt:
+        by_kind[it[2]].append(it)
+    if len(by_kind) > 1:
+        groups += [(kind, its) for kind, its in sorted(by_kind.items())]
+    if not cnt:
+        L.append("- Counter search: no opaque /sync/dump response or /sync/response request bodies.")
+    for label, its in groups:
+        n = len(its)
+        datas = [i[3] for i in its]
+        if n < 2:
+            L.append(f"- Counter search ({label}): needs at least 2 bodies; found {n}.")
+            continue
+        weak = n < 4
+        spans = len({i[1] for i in its}) > 1
+        cands = [c for c in counter_candidates(datas) if c[3] == 1 or n >= 4][:6]    # a larger step needs 4+ samples: two bodies always have a constant step
         if cands:
-            for off, width, order in cands:
-                L.append(f"- Counter: header bytes {off}..{off + width - 1} ({width} byte{'s' if width > 1 else ''}, {order}-endian) "
-                         f"increments by 1 per message across {len(cnt)} dump and response bodies in trace order"
-                         + (", continuing across DTLS sessions" if spans else "") + ".")
+            for off, width, order, step in cands:
+                L.append(f"- Counter ({label}): header {'byte ' + str(off) if width == 1 else 'bytes ' + str(off) + '..' + str(off + width - 1)} ({width} byte{'s' if width > 1 else ''}"
+                         f"{', ' + order + '-endian' if width > 1 else ''}) increments by {step} per body across {n} bodies"
+                         + (", continuing across DTLS sessions" if spans else "")
+                         + f"; constant bytes next to it ({constant_neighbours(datas, off, width)})"
+                         + ("; WEAK EVIDENCE: only %d samples, a coincidence is plausible" % n if weak else "") + ".")
         else:
-            L.append(f"- No header field in bytes 0..31 increments by exactly 1 across the {len(cnt)} opaque /sync/dump and /sync/response bodies in trace order.")
-    else:
-        L.append(f"- Counter search needs at least 2 opaque /sync/dump or /sync/response bodies; found {len(cnt)}.")
+            L.append(f"- Counter ({label}): none. No header field in bytes 0..31 increases by a constant step across {n} bodies"
+                     + ("; with so few samples this is weak evidence either way" if weak else "") + ".")
     return L
 
 
@@ -1373,7 +1493,7 @@ def cross_path_findings(sessions, analyses):
         elif ex.path == "/sync/dump" and ex.method == "GET":
             n_dump += 1
             label = f"GET /sync/dump #{n_dump} (session {si})"
-            parts = [f"{k}: {shape(v)}" for k, v in qs.items()]
+            parts = [f"{safe_word(k)}: {shape(v)}" for k, v in qs.items()]
             L.append(f"- {label}: query " + (", ".join(parts) or "none"))
             if "event" in qs:
                 prior = [r for r in requests if r.t < ex.t]
@@ -1388,12 +1508,13 @@ def cross_path_findings(sessions, analyses):
                         L.append(f"  - event vs most recent band POST /sync/request field 1 ({len(f1)} bytes): " +
                                  (("equal as " + ", ".join(forms)) if forms else "differs (raw bytes, ASCII, hex text and base64 text all checked)"))
             if "t" in qs:
-                L.append(f"  - t looks {'numeric' if qs['t'].isdigit() else 'non-numeric'} ({shape(qs['t'])})")
-            dumps.append((ex, qs))
+                L.append(f"  - t looks {'numeric' if is_num(qs['t']) else 'non-numeric'} ({shape(qs['t'])})")
+            if ex.resp is not None and ex.resp["code"] == 69:       # only dumps the phone actually answered 2.05
+                dumps.append((ex, qs))
         elif ex.path == "/sync/response" and ex.method in ("PUT", "POST"):
             n_put += 1
             label = f"{ex.method} /sync/response #{n_put} (session {si})"
-            L.append(f"- {label}: query " + (", ".join(f"{k}: {shape(v)}" for k, v in qs.items()) or "none"))
+            L.append(f"- {label}: query " + (", ".join(f"{safe_word(k)}: {shape(v)}" for k, v in qs.items()) or "none"))
             prior = [d for d in dumps if d[0].t < ex.t]
             if not prior:
                 L.append("  - no earlier GET /sync/dump to compare with")
@@ -1406,8 +1527,8 @@ def cross_path_findings(sessions, analyses):
                     rel = "absent in the dump query"
                 earlier = [i for i, (_, q) in enumerate(prior[:-1], 1) if q.get(k) == v]
                 cross = [k2 for k2, v2 in last_q.items() if k2 != k and v2 == v]
-                L.append(f"  - {k} vs most recent GET /sync/dump: {rel}; equal to the same key in {len(earlier)} of {len(prior) - 1} earlier dump(s)" +
-                         (f"; equals the dump's {', '.join(cross)} value" if cross else ""))
+                L.append(f"  - {safe_word(k)} vs most recent GET /sync/dump: {rel}; equal to the same key in {len(earlier)} of {len(prior) - 1} earlier dump(s)" +
+                         (f"; equals the dump's {', '.join(safe_word(c) for c in cross)} value" if cross else ""))
     return L or ["- No /sync/dump, /sync/response or /sync/request exchanges."]
 
 
@@ -1561,23 +1682,39 @@ def next_requests(exchanges, ex, window=10_000_000):
 def overlap_summary(cur, prev):
     if cur == prev:
         return "bodies are byte-identical"
-    a, b = top_elements(cur), top_elements(prev)
-    if not a or not b:
+    la, lb = wrapper_levels(cur), wrapper_levels(prev)
+    if not la or not lb:
         return "bodies differ (not comparable: at least one is opaque, not protobuf)"
+    # Compare the largest repeated length-delimited field (by total bytes) at the top level or inside single-message wrappers.
+    best = None
+    for path, by_fn in la.items():
+        for fn, vals in by_fn.items():
+            if len(vals) >= 2:
+                size = sum(len(v) for v in vals)
+                if best is None or size > best[0]:
+                    best = (size, path, fn)
+    if best is None:
+        targets = [((), fn) for fn in sorted(la[()])]
+        if not targets:
+            return "bodies differ (no length-delimited fields to compare)"
+    else:
+        targets = [(best[1], best[2])]
     parts = []
-    for fn in sorted(a):
-        ea, eb = a[fn], b.get(fn, [])
+    for path, fn in targets:
+        ea, eb = la[path].get(fn, []), lb.get(path, {}).get(fn, [])
         ha = [hashlib.sha256(x).digest() for x in ea]
         hb = [hashlib.sha256(x).digest() for x in eb]
         shared = len(set(ha) & set(hb))
-        text = f"f{fn}: {shared} of {len(ea)} elements also in the previous dump ({100 * shared / max(1, len(ea)):.0f}%), {len(ea) - shared} new, previous had {len(eb)}"
+        where = path_name(path + (fn,))
+        text = (f"compared {where}: {shared} of {len(ea)} elements also in the previous dump ({100 * shared / max(1, len(ea)):.0f}%), "
+                f"{len(ea) - shared} new, previous had {len(eb)}" + (f" (reached through single-message wrapper field {path_name(path)})" if path else ""))
         if shared:
-            pos_b = {h: i for i, h in enumerate(hb)}
-            first = next(i for i, h in enumerate(ha) if h in pos_b)
-            j, run = pos_b[ha[first]], 0
-            while first + run < len(ha) and j + run < len(hb) and ha[first + run] == hb[j + run]:
-                run += 1
-            text += f"; longest aligned run {run} (elements {first}..{first + run - 1} here are {j}..{j + run - 1} before)"
+            run = longest_common_run(ha, hb)
+            if run is None:
+                text += "; longest aligned run not computed (too many elements)"
+            else:
+                n, i, j = run
+                text += f"; longest aligned run {n} (elements {i}..{i + n - 1} here are {j}..{j + n - 1} before)"
         parts.append(text)
     return "bodies differ; " + " | ".join(parts)
 
@@ -1739,9 +1876,9 @@ def relations(w, sess, an, att, all_dumps):
             for k in sorted(set(qa) | set(qb)):
                 if k in qa and k in qb:
                     va, vb = qa[k], qb[k]
-                    rel.append(f"{k} {cmp_word(int(vb), int(va)) if va.isdigit() and vb.isdigit() else 'equal' if va == vb else 'differs'}")
+                    rel.append(f"{safe_word(k)} {cmp_word(int(vb), int(va)) if is_num(va) and is_num(vb) else 'equal' if va == vb else 'differs'}")
                 else:
-                    rel.append(f"{k} {'added' if k in qb else 'removed'}")
+                    rel.append(f"{safe_word(k)} {'added' if k in qb else 'removed'}")
             ea = next((v for n, v in a.req["opts"] if n == 4), None)
             eb = next((v for n, v in b.req["opts"] if n == 4), None)
             if ea is not None or eb is not None:
@@ -1868,7 +2005,7 @@ def relations(w, sess, an, att, all_dumps):
     if not band:
         w("- None.")
     for ex in band[:60]:
-        w(f"- {fmt_s(ex.t - sess.t0)} s `{ex.method} {ex.path}`" + (f" query keys {', '.join(query_text(k, '', False) if not h else k for k, _, h in ex.queries)}" if ex.queries else "") +
+        w(f"- {fmt_s(ex.t - sess.t0)} s `{ex.method} {ex.path}`" + (f" query keys {', '.join(safe_word(k) for k, _, h in ex.queries)}" if ex.queries else "") +
           f", request {len(ex.req['payload'])} B" +
           (f"; phone answered {code_name(ex.resp['code'])} in {(ex.t_resp - ex.t) / 1e6:.2f} s, {len(ex.resp['payload'])} B" if ex.resp else "; no response"))
         if ex.req["payload"]:
@@ -1932,7 +2069,10 @@ def leak_needles(keys, sessions, addresses):
     for s in sessions:
         if s.identity_text and s.identity_kind != "BOOTSTRAP":   # BOOTSTRAP is public, not a secret
             add("PSK identity", s.identity_text)
-            add("PSK identity (hex)", s.identity_text.encode("latin-1").hex())
+            add("PSK identity (hex)", s.identity_text.encode("latin-1", "replace").hex())
+            for part in re.findall(r"[0-9A-Fa-f]{8}", s.identity_text):      # key ID and expiry parts on their own
+                add("PSK identity part", part.lower())
+                add("PSK identity part", part.upper())
     for a in addresses:
         for raw in (a, a[::-1]):
             hx = raw.hex()
@@ -1946,7 +2086,7 @@ def leak_scan(text, needles):
     hits = []
     lower = text.lower()
     for needle, label in needles.items():
-        if needle.isdigit():
+        if re.fullmatch(r"[0-9]+", needle):
             found = re.search(r"(?<![0-9])" + re.escape(needle) + r"(?![0-9])", text) is not None
         elif re.fullmatch(r"[0-9a-fA-F:\- ,x\\]+", needle):
             found = needle.lower() in lower
@@ -1963,19 +2103,39 @@ def parse_int(s):
     return int(s, 0)
 
 
+def git_out(parent, *args):
+    try:
+        r = subprocess.run(["git", "-C", parent, *args], capture_output=True, text=True)
+    except OSError:
+        raise DecodeError("git is required to verify that --plaintext-dir is ignored") from None
+    return r
+
+
 def check_ignored(directory):
-    """Returns the absolute directory, after git confirms it is ignored. Creates nothing when it is not."""
-    directory = os.path.abspath(directory)
+    """Returns the resolved directory after three checks: it is inside a 'captures' folder, git ignores a file in it, and the
+    ignoring rule comes from the repo's own .gitignore or .git/info/exclude (a global excludes file does not count).
+    Creates nothing when a check fails."""
+    directory = os.path.realpath(directory)
+    if "captures" not in directory.split(os.sep):
+        raise DecodeError("--plaintext-dir must be inside a folder named captures/ ; refusing")
     parent = directory
     while not os.path.isdir(parent):
         parent = os.path.dirname(parent)
+    top = git_out(parent, "rev-parse", "--show-toplevel")
+    excl = git_out(parent, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+    if top.returncode != 0 or excl.returncode != 0:
+        raise DecodeError("--plaintext-dir is not inside a git repository; refusing")
+    top_dir = os.path.realpath(top.stdout.strip())
+    exclude_file = os.path.realpath(excl.stdout.strip())
     probe = os.path.join(directory, "x.bin")
-    try:
-        r = subprocess.run(["git", "-C", parent, "check-ignore", "-q", "--", probe], capture_output=True)
-    except OSError:
-        raise DecodeError("git is required to verify that --plaintext-dir is ignored") from None
-    if r.returncode != 0:
-        raise DecodeError("--plaintext-dir is not inside a git repository that ignores it (use the gitignored captures/ folder); refusing")
+    r = git_out(parent, "check-ignore", "-v", "--", probe)
+    if r.returncode != 0 or "\t" not in r.stdout:
+        raise DecodeError("--plaintext-dir is not ignored by git (use the gitignored captures/ folder); refusing")
+    source = r.stdout.split("\t", 1)[0].rsplit(":", 2)[0]
+    source = os.path.realpath(source if os.path.isabs(source) else os.path.join(parent, source))
+    own = (os.path.basename(source) == ".gitignore" and (source == top_dir or source.startswith(top_dir + os.sep))) or source == exclude_file
+    if not own:
+        raise DecodeError("--plaintext-dir is only ignored by a global excludes file, not by this repo's .gitignore or .git/info/exclude; refusing")
     os.makedirs(directory, exist_ok=True)
     return directory
 
@@ -1988,7 +2148,10 @@ def write_plaintext(directory, sessions, analyses):
                 continue
             name = re.sub(r"[^A-Za-z0-9]+", "_", b.ex.path.strip("/")) or "root"
             fn = f"s{sess.index}-{i:03d}-{b.ex.method}-{name}-{b.role}.bin"
-            fd = os.open(os.path.join(directory, fn), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                fd = os.open(os.path.join(directory, fn), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            except FileExistsError:
+                raise DecodeError("a plaintext file already exists in --plaintext-dir (refusing to overwrite or follow it); use an empty directory") from None
             with os.fdopen(fd, "wb") as f:
                 f.write(b.data)
             n += 1

@@ -26,7 +26,9 @@ Findings go into `docs/research-notes.md`; this folder holds only the tool.
 - A record whose authentication tag fails is counted and never shown. Sessions that use the public
   `BOOTSTRAP` identity are reported and skipped.
 - `--plaintext-dir DIR` also writes the decrypted bodies, for later schema work. It refuses unless
-  `git check-ignore` says `DIR` is ignored. Those files are health data: keep them out of the repo
+  `DIR` is inside a folder named `captures/`, git ignores it through the repo's own `.gitignore` or
+  `.git/info/exclude` (a global excludes file does not count), and no target file exists yet (files are
+  opened with `O_EXCL | O_NOFOLLOW`, so use an empty directory). Those files are health data: keep them out of the repo
   and out of chat.
 
 ## Use
@@ -69,9 +71,11 @@ Capturing the trace itself (PacketLogger, iOS Bluetooth logging profile) is not 
   `--body-hashes` adds a truncated SHA-256 for bodies of 64 bytes or more (off by default).
 - **Opaque bodies** (anything that is not protobuf): length, Shannon entropy (bits/byte), zlib
   ratio, a header map for bytes 0..31 per kind and across kinds (constant, varies, or a counter),
-  header fields equal to the body length minus a small constant, and a counter search over all
-  `/sync/dump` responses and `/sync/response` requests in trace order (1, 2 and 4 byte fields, both
-  endiannesses, across DTLS sessions). No byte values.
+  header fields equal to the body length minus a small constant, and a counter search over
+  `/sync/dump` responses and `/sync/response` requests, in trace order combined and per kind (1, 2 and 4
+  byte fields, both endiannesses, across DTLS sessions). A field counts only when its first and last
+  byte both vary, so a counter that carries is reported at its full width. Fewer than 4 bodies is
+  labelled weak evidence. The positions (never values) of constant bytes next to a counter are listed.
 - **Cross-path query relations**: for each `PUT /sync/response`, whether each query value equals
   the same key (or another key) of the most recent and earlier `GET /sync/dump`; for each dump,
   whether `event` equals field 1 of the most recent band `POST /sync/request` as raw bytes, ASCII,
@@ -118,4 +122,7 @@ window behavior on a long lossy link, header compression, payload schemas). The 
 never sends a HelloVerifyRequest (Golden Gate's server does not use cookies), so that code path is
 written to RFC 6347 but has not been exercised. The little-endian `.pklg` variant and a
 NewSessionTicket from the phone are likewise handled in code but untested. The report's timing
-lines change on every run, so the committed artifact differs slightly each time.
+lines change on every run, so the committed artifact masks them as `T`. The negative controls in
+`synth/negative_controls.py` (no counter, weak evidence, counter width, overlap run, wrapper messages,
+path shapes, number parsing, address collection) call the decoder's functions on synthetic bytes; they
+do not go through a DTLS trace.

@@ -13,6 +13,8 @@ umask 077
 
 [[ $# -ge 1 ]] || { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
+[[ -f "$1" && -r "$1" ]] || { echo "error: the trace is not a readable file: $1" >&2; exit 1; }
+
 here="$(cd "$(dirname "$0")" && pwd)"
 item="Ferry - Fitbit Air DTLS keys"
 vault="Agents"

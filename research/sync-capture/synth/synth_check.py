@@ -69,9 +69,9 @@ def check(name, ok, detail=""):
     print(line, flush=True)
 
 
-def decode(trace, keys, *extra, expect=0):
+def decode(trace, keys, *extra, expect=0, env=None):
     p = subprocess.run(["uv", "run", "--no-project", "--with", CRYPTOGRAPHY, "python", "-I", DECODER, "--keys-stdin", trace, *extra],
-                       input=keys.encode(), capture_output=True)
+                       input=keys.encode(), capture_output=True, env={**os.environ, **(env or {})})
     return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
 
 
@@ -128,8 +128,8 @@ def main():
     check("opaque length field found: bytes 4..5 big-endian equals length - 6, per kind",
           opq.count("bytes 4..5 BE, length - 6") == 2)
     check("counter found: header byte 6 increments by 1 per message across dumps and responses, continuing across DTLS sessions",
-          "Counter: header bytes 6..6 (1 byte, big-endian) increments by 1 per message across 4 dump and response bodies in trace order, continuing across DTLS sessions." in opq
-          and "Counter: header bytes 6..6" in gate_text, opq[-400:])
+          "(dump responses and PUT /sync/response bodies combined, in trace order): header byte 6 (1 byte) increments by 1 per body across 4 bodies, continuing across DTLS sessions; constant bytes next to it (after: 7)." in opq
+          and "header byte 6 (1 byte)" in gate_text, opq[-600:])
     xp = section(report, "### Cross-path query relations (equal/differs and value shapes only)")
     check("PUT /sync/response: event equals the dump's, req differs by key but equals the dump's t value",
           "event vs most recent GET /sync/dump: equal" in xp and "req vs most recent GET /sync/dump: absent in the dump query" in xp
@@ -162,7 +162,7 @@ def main():
 
     # reassembled bodies: compared with the independently generated ones through the opt-in hashes and the plaintext files
     check("default report prints no body hashes", "sha256" not in report)
-    plain = os.path.join(HERE, ".build", "plaintext-test")
+    plain = os.path.join(HERE, ".build", "captures", "plaintext-test")
     shutil.rmtree(plain, ignore_errors=True)
     rcp, repp, errp = decode(pklg, keys, "--body-hashes", "--plaintext-dir", plain)
     structure = section(repp, "### Session 1 protobuf structure (field numbers, wire types, counts, lengths; no values)")
@@ -177,6 +177,41 @@ def main():
           sorted(contents) == sorted(gens) and len(dump_files) == 2, str(files))
     check("--plaintext-dir files are mode 0600", all(os.stat(os.path.join(plain, f)).st_mode & 0o777 == 0o600 for f in files) and files != [])
     shutil.rmtree(plain, ignore_errors=True)
+    # a second run into a directory that already holds the files must refuse, not overwrite
+    decode(pklg, keys, "--plaintext-dir", plain)
+    victim = os.path.join(plain, sorted(os.listdir(plain))[0])
+    open(victim, "wb").write(b"old")
+    rcw, outw, errw = decode(pklg, keys, "--plaintext-dir", plain)
+    check("--plaintext-dir opens files with O_EXCL: an existing file is never overwritten (exit 1)",
+          rcw == 1 and "already exists" in errw and open(victim, "rb").read() == b"old", errw.strip()[:120])
+    shutil.rmtree(plain, ignore_errors=True)
+    # ignored by the repo's .gitignore but not inside a captures/ folder: refused
+    elsewhere = os.path.join(HERE, ".build", "not-captures-test")
+    rce, oute, erre = decode(pklg, keys, "--plaintext-dir", elsewhere)
+    check("--plaintext-dir outside a captures/ folder is refused even when git ignores it, and is not created",
+          rce == 1 and "captures/" in erre and not os.path.exists(elsewhere), f"rc={rce} {erre.strip()[:100]}")
+    # a global excludes file that ignores *.bin must not satisfy the guard; the repo's own .gitignore must
+    gwork = os.path.join(work, "guard")
+    os.makedirs(gwork)
+    def git(*a, cwd):
+        subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+    gexcl = os.path.join(gwork, "global-excludes")
+    open(gexcl, "w").write("*.bin\n")
+    gconf = os.path.join(gwork, "gitconfig")
+    open(gconf, "w").write(f"[core]\n\texcludesFile = {gexcl}\n")
+    genv = {"GIT_CONFIG_GLOBAL": gconf, "GIT_CONFIG_SYSTEM": os.devnull}
+    repo_a = os.path.join(gwork, "repo-global-only")
+    repo_b = os.path.join(gwork, "repo-own-ignore")
+    for r in (repo_a, repo_b):
+        os.makedirs(r)
+        git("init", "-q", cwd=r)
+    open(os.path.join(repo_b, ".gitignore"), "w").write("captures/\n")
+    rcg, outg, errg = decode(pklg, keys, "--plaintext-dir", os.path.join(repo_a, "captures", "p"), env=genv)
+    check("--plaintext-dir ignored only by a global core.excludesFile is refused (exit 1) and not created",
+          rcg == 1 and "global excludes" in errg and not os.path.exists(os.path.join(repo_a, "captures")), f"rc={rcg} {errg.strip()[:120]}")
+    rco, outo, erro = decode(pklg, keys, "--plaintext-dir", os.path.join(repo_b, "captures", "p"), env=genv)
+    check("--plaintext-dir ignored by the repo's own .gitignore and inside captures/ is accepted",
+          rco == 0 and os.path.isdir(os.path.join(repo_b, "captures", "p")) and os.listdir(os.path.join(repo_b, "captures", "p")), f"rc={rco} {erro.strip()[:120]}")
     refuse = os.path.join(work, "not-ignored")
     rcr, outr, errr = decode(pklg, keys, "--plaintext-dir", refuse)
     check("--plaintext-dir outside an ignoring git repo is refused (exit 1) and not created",
@@ -272,6 +307,17 @@ def main():
     rc9, _, err9 = decode(pklg, "not json")
     check("unreadable keys: clear error without echoing the input", rc9 == 1 and "not json" not in err9 and err9.startswith("error:"))
 
+    # negative controls on the analysis functions (synthetic bodies, no trace needed)
+    p = subprocess.run(["uv", "run", "--no-project", "--with", CRYPTOGRAPHY, "python", "-I", os.path.join(HERE, "negative_controls.py")],
+                       capture_output=True)
+    try:
+        controls = json.loads(p.stdout)
+    except ValueError:
+        controls = []
+        check("negative controls ran", False, p.stderr.decode(errors="replace")[-300:])
+    for name, ok, detail in controls:
+        check(name, ok, detail)
+
     pl = os.path.join(work, "packetlogger.txt")
     if os.path.exists(pl):
         line = open(pl).read().strip()
@@ -284,8 +330,18 @@ def main():
               "Gattlink; `make_pklg.py` wrote their packets as a PacketLogger trace; `sync_capture.py` decoded it with the keys on stdin.",
               "", "## Results", "", "```"] + [line for _, line in results] + ["```", "",
               f"{len(results) - len(failed)} of {len(results)} assertions passed.", "", "---", ""]
+    def mask_timing(text):
+        """Wall-clock timings differ on every run; mask them so the committed artifact is stable. Entropy and zlib ratios are
+        deterministic and stay."""
+        out = []
+        for line in text.split("\n"):
+            if not any(k in line for k in ("entropy", "zlib ratio", "opaque body:")):
+                line = re.sub(r"\d+\.\d\d", "T", re.sub(r"\(\d+ B/s\)", "(B/s)", line))
+            out.append(line)
+        return "\n".join(out)
+
     with open(artifact, "w") as f:
-        f.write("\n".join(header) + "\n" + report)
+        f.write("\n".join(header) + "\n" + "Timings in the report below are masked as T (they vary per run).\n\n" + mask_timing(report))
     print(f"{len(results) - len(failed)} of {len(results)} assertions passed; wrote {os.path.relpath(artifact)}")
     sys.exit(1 if failed else 0)
 
