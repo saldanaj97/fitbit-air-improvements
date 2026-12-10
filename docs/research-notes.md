@@ -198,7 +198,7 @@ Labels: **first-hand** means confirmed by the survey above; **third-party** mean
     - Not yet proven against the band: no DTLS handshake has been run with them.
     - The capture saves only `key` and `keyId`, so whether the account response also carries an expiry was not recorded. Key lifetime stays open until a handshake shows the band's `MD-<keyId>-<expiry>` identity.
     - The app's own screens read from cloud gRPC services such as `TimeSeriesServiceV4`, `SleepServiceV4/ReconcileSleeps` and `ReadinessServiceV4/GetCalibration`. This does not settle whether the band or the cloud computes sleep stages.
-- **Routes the official app uses** (Pebble's decrypted trace): GET `/alarms`, `/device/info`, `/liveactivity`, `/aspen/info`, `/app/outbox`, `/exercise/sessions` and `/sync/dump`, plus sync-related PUTs. Only the route names are public; no payloads are decoded.
+- **Routes the official app uses** (Pebble's decrypted trace): GET `/alarms`, `/device/info`, `/liveactivity`, `/aspen/info`, `/app/outbox`, `/exercise/sessions` and `/sync/dump`, plus sync-related PUTs. Ferry's own decrypted capture (below) names the PUTs: `/sync/response`, `/sync/config` and `/md/3e00`.
 - **liveactivity schema** (fitbit_air research.md; Pebble):
   - Fields: timestamp, steps, distance, calories, elevation, active_minutes, heart_rate, heart_rate_confidence, daily_zone_minutes and weekly_zone_minutes.
   - Google Health polls it about once a second in the foreground.
@@ -221,6 +221,35 @@ Labels: **first-hand** means confirmed by the survey above; **third-party** mean
   - Write-without-response MTU was 244.
   - The handoff worked every time. The refuse-all handshake led to a Gattlink reset about 0.4 to 1.8 s after the handoff started (`reset_observed`), and the band kept sending 12 to 69 notifications (646 to 7879 bytes) in the next 15 s while Ferry stayed silent. The channel was busy again, which suggests Google Health resumed; its own sync is confirmed separately in its app.
   - **The band sometimes offers BOOTSTRAP instead.** In run 3, 90 s after run 2's handoff, the band sent the 9-byte BOOTSTRAP identity on both attempts, 1.5 s apart, so Golden Gate refused it (`-10601`, unknown identity) and the run ended without a read. fitbit_air reports the same switch: after a refused identity the Air falls back to BOOTSTRAP. Its documented recovery is another refusal. How long the band stays on BOOTSTRAP, and whether Google Health brings it back to MD, is open.
+
+- **First-hand: Google Health's sync, decrypted offline (2026-12-10).** One PacketLogger trace from the iPhone 15 Pro (Bluetooth logging profile, about 2.5 minutes). It covers an iPhone Bluetooth off/on, Google Health reconnecting, and one pull-to-refresh. Ferry did not run and sent nothing. `research/sync-capture/` decoded the trace with the extracted keys and printed only structure. The trace and decrypted bodies stay in the gitignored `captures/`.
+  - **Sessions.** After the toggle the band opened three DTLS sessions on the same link.
+    - The first used `BOOTSTRAP` for about 5 s, with 30 application records each way. Google Health accepts that identity and talks over it; the content was not decrypted.
+    - The next two used the **primary** key. The band's and the phone's Finished messages verified in both sessions, with 0 decrypt failures. They lasted 72 s and 23 s, about 59 s apart.
+    - Each handshake took 0.06 s.
+  - **Session start.** The band POSTs `/events` (2.04) and `/eventsSecure` (Google Health answers 4.04 here too). The phone PUTs `/md/3e00` (2 B protobuf) and `/sync/config` (6 B protobuf, Block1), and the band POSTs `/aspen/info`. In the second session the phone first GETs `/exercise/sessions` and `/app/outbox`, and both return 2.05 with an empty body.
+  - **The sync cycle, seen 5 times (3 in one session, 2 in the next):**
+    1. The sync starts in one of two ways:
+       - **Band-initiated.** The band POSTs `/sync/request` (34 B protobuf; field 1 is 14 bytes). Google Health answers 2.04 with no payload at once and GETs the dump 0.3–0.9 s later.
+       - **Phone-initiated.** The other 2 dumps had no `/sync/request` before them. Both used the 27-character `event`; presumably the pull-to-refresh (inference).
+    2. `GET /sync/dump?event=<…>&req=<UUID>&t=<…>`.
+       - For a band request, `event` is that request's field 1, as ASCII; the phone-initiated syncs used a 27-character `event`.
+       - `req` is a fresh UUID for every sync.
+       - `t` is 2 or 7 base64url characters.
+       - Values repeat across syncs for `event`, not for `req`.
+    3. The band answers in Block2 blocks of 1024 bytes. The first dump after the reconnect was 41,397 B in 41 blocks (3.6 s, about 11 KB/s); the other four were 1.1–4.1 KB in 2–5 blocks, each under 1 s.
+    4. **`PUT /sync/response?event=<same>&req=<same>`** with a 309–469 B body (Block1, one block). The band answers 2.04. The `event` and `req` values always match the dump they follow. This is the acknowledgement Pebble did not name.
+  - **The dump is end-to-end encrypted.** Neither the dump nor the `/sync/response` body is protobuf.
+    - Both look like ciphertext: 7.8–8.0 bits/byte of entropy for dumps (7.2–7.5 for responses), and zlib cannot shrink them.
+    - Every body starts with the same header layout: bytes 0–4 constant, a counter at byte 5, bytes 6–20 constant, then varying data. No header field equals the body length.
+    - **The counter rises by exactly 1 per message, alternating dump then response, across all 10 bodies and across both DTLS sessions.** So the band numbers each dump, and the reply it receives carries the next number.
+    - Inference: the dump is sealed by the band for the Fitbit/Google cloud, and `/sync/response` is the cloud's sealed reply, which the band checks. Google Health would just relay both. This matches the older trackers' megadump design (see "Other Fitbit devices"), but on the new IP/DTLS/CoAP stack.
+    - The DTLS keys alone do not reveal the dump's contents. Whether either account key also opens this inner envelope is untested.
+  - **What this means for step 3 (reading history from the band):**
+    - Decoding health data from `/sync/dump` needs the inner key or format. Until one is found, the dump is a sealed blob to Ferry.
+    - The counter is band state that a dump touches. Not shown: whether a `GET /sync/dump` with no `/sync/response` advances the counter, re-sends the same data next time, or affects Google Health's next sync. Google Health always acknowledged in this trace.
+    - So a Ferry read is not yet known to be harmless, and the planned GET-only read (step 3b) is not started.
+  - Unrelated: `/device/info` is 79 B of protobuf (18 top-level fields) and `/alarms` is 31 B, both stable across polls. Google Health polls `/liveactivity` about once a second and `/alarms` repeatedly while in the foreground.
 
 ## What Google Health already writes to Apple Health
 
@@ -247,7 +276,7 @@ Answers to the four existing questions, from current public evidence:
 - **Can historical data be accessed directly?** No one has shown it yet.
   - Route names for history exist in a decrypted official session: `/sync/dump`, `/exercise/sessions`, `/app/outbox`, plus band-initiated `/sync/request` (Pebble RESEARCH.md).
   - `/sync/status` returns 4.01 over BOOTSTRAP (fitbit_air), so any history access needs the per-device keys.
-  - No payload schema, paging, or sync-acknowledgement semantics are published.
+  - No payload schema, paging, or sync-acknowledgement semantics are published. **Partly answered first-hand (2026-12-10):** paging is CoAP Block2 (1024 B), and the acknowledgement is `PUT /sync/response`. The dump itself is an encrypted envelope for the cloud (see Protocol observations, "Google Health's sync, decrypted offline").
   - Risk (inference): if a sync acknowledges or deletes data on the band, a third-party sync could take data that Google Health never receives. Pebble deliberately sends no sync acknowledgements or deletions.
   - Not needed for every type: Google Health already writes staged sleep, SpO2, respiratory rate, resting heart rate and workouts to Apple Health, where Ferry can read them (first-hand, 2026-12-10; see What Google Health already writes to Apple Health). HRV and skin temperature are not written.
 - **How do authentication and pairing work?**
@@ -271,7 +300,10 @@ Answers to the four existing questions, from current public evidence:
 New open questions:
 
 - ~~Is the tracker service `FD62` or `ABBAFF00` on current firmware?~~ **`ABBAFF00` in the GATT table** on 67.20001.253.2 (Ferry survey, 2026-12-09). **The band advertises `FD62`** and `180D`, fast when unlinked and slowly while the phone holds a link (passive Mac scan, 2026-12-09; see Device & GATT services). Still open: whether later firmware changes this.
-- What do `/sync/dump` and `/exercise/sessions` return (protobuf schema, intraday resolution, sleep, HRV), and does reading them change band state?
+- ~~What do `/sync/dump` and `/exercise/sessions` return?~~ **Partly answered (2026-12-10):** `/sync/dump` returns an encrypted, numbered envelope for the cloud, followed by a `PUT /sync/response` acknowledgement. `/exercise/sessions` and `/app/outbox` returned empty bodies. Still open:
+  - Does either account key, or anything else on the phone, open the dump's inner envelope?
+  - Does a `GET /sync/dump` without `/sync/response` change band state (the counter, re-sending), or Google Health's next sync?
+  - What is in the `BOOTSTRAP` session Google Health runs right after a reconnect?
 - ~~Does standard 0x180D HR stream to a third-party iOS app on the same iPhone that runs Google Health, while sharing is on?~~ **Answered: yes.** Verified on iOS 2026-12-07 with Ferry on an iPhone 15 Pro, with Google Health installed and paired, and "Share heart rate" on (always visible). Ferry subscribed to 0x2A37 and received about one sample per second.
   - Observed flags: sensor contact reported as not supported, and no RR intervals in the samples seen. Energy expended not seen.
   - **How Ferry finds the band: already connected.** On 2026-12-09, after a force-quit and fresh launch, Ferry logged "Found the band already connected (by Google Health or iOS)": `retrieveConnectedPeripherals` returned the band, so the link was held by Google Health or the OS, not by Ferry. The earlier GATT surveys found it the same way.
