@@ -62,7 +62,10 @@ struct LiveHeartRateView: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
-                case .background: health.checkpoint()
+                case .background:
+                    health.checkpoint()
+                    // Hands the band's channel back instead of holding it in the background.
+                    model.session.cancel()
                 case .active: health.retryPending()
                 default: break
                 }

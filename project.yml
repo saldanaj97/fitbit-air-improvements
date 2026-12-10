@@ -25,6 +25,30 @@ targets:
         product: FerryBLE
       - package: FerryKit
         product: FerryHealth
+      - package: FerryKit
+        product: FerryLink
+    postBuildScripts:
+      # Apache-2.0 and MIT ask for the license texts to travel with the code.
+      - name: Copy third-party licenses
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(SRCROOT)/Packages/FerryKit/Sources/GoldenGateCore/THIRD_PARTY.md
+          - $(SRCROOT)/Packages/FerryKit/Sources/GoldenGateCore/vendor/golden-gate/LICENSE
+          - $(SRCROOT)/Packages/FerryKit/Sources/GoldenGateCore/vendor/golden-gate/NOTICE
+          - $(SRCROOT)/Packages/FerryKit/Sources/GoldenGateCore/vendor/mbedtls/LICENSE
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/THIRD_PARTY.md
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/GoldenGate-LICENSE.txt
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/GoldenGate-NOTICE.txt
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/MbedTLS-LICENSE.txt
+        script: |
+          set -eu
+          for i in 0 1 2 3; do
+            eval in="\${SCRIPT_INPUT_FILE_$i}"
+            eval out="\${SCRIPT_OUTPUT_FILE_$i}"
+            mkdir -p "$(dirname "$out")"
+            cp "$in" "$out"
+          done
     info:
       path: App/Resources/Info.plist
       properties:

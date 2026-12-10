@@ -23,6 +23,7 @@ struct ConnectionLogView: View {
                     }
                     Section {
                         NavigationLink("GATT survey") { GATTSurveyView() }
+                        NavigationLink("Live activity") { LiveActivityView() }
                     }
                 #endif
 
