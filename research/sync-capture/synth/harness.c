@@ -82,6 +82,22 @@ static uint32_t last_timestamp(unsigned generation) {
     return T0 + 60u * (start + RECORDS - 1);
 }
 
+/* ---- synthetic OPAQUE bodies (scenario opaque:N) ----
+ * Stand-ins for bodies that are not protobuf: an 8-byte constant-ish header (4 constant bytes, a 2-byte
+ * big-endian length field = size - 6, a 1-byte message counter, 1 constant byte), then pseudo-random bytes.
+ * The dump (700 B) carries counter N, the response PUT (400 B) carries N + 1. */
+#define OPAQUE_DUMP_SIZE 700
+#define OPAQUE_PUT_SIZE 400
+static unsigned opaque_start = 0;   /* 0 = off */
+static const char EVENT_ID[] = "a1b2c3d4e5f607";   /* 14 synthetic characters */
+static void build_opaque(unsigned counter, size_t total, uint8_t* out) {
+    out[0] = 0xC3; out[1] = 0x5A; out[2] = 0x01; out[3] = 0x00;
+    out[4] = (uint8_t)((total - 6) >> 8); out[5] = (uint8_t)((total - 6) & 0xFF);
+    out[6] = (uint8_t)counter; out[7] = 0x7E;
+    uint32_t x = 0x9E3779B9u ^ (counter * 2654435761u);
+    for (size_t i = 8; i < total; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; out[i] = (uint8_t)(x >> 8); }
+}
+
 /* ---- transport glue ---- */
 static struct timespec base_time;
 static uint64_t now_us(void) {
@@ -164,7 +180,8 @@ static GG_CoapRequestHandlerResult node_request(GG_CoapRequestHandler* _self, GG
         bool resent; GG_Result r = GG_CoapBlockwiseServerHelper_OnRequest(&self->helper, msg, &resent);
         if (r) return r;
         if (self->helper.block_info.offset == 0) {
-            self->body_size = build_dump(self->generation, self->body);
+            if (opaque_start) { self->body_size = OPAQUE_DUMP_SIZE; build_opaque(opaque_start, OPAQUE_DUMP_SIZE, self->body); }
+            else self->body_size = build_dump(self->generation, self->body);
             uint8_t etag[2] = { (uint8_t)self->generation, 0x5A };
             GG_CoapBlockwiseServerHelper_SetEtag(&self->helper, etag, 2);
         }
@@ -175,6 +192,13 @@ static GG_CoapRequestHandlerResult node_request(GG_CoapRequestHandler* _self, GG
         if (!more) self->dumps_served++;
         return GG_CoapBlockwiseServerHelper_CreateResponse(&self->helper, endpoint, msg, GG_COAP_MESSAGE_CODE_CONTENT,
                 NULL, 0, self->body + self->helper.block_info.offset, size, result);
+    }
+    if (opaque_start && o1.value.string.length == 8 && !memcmp(o1.value.string.chars, "response", 8)) {
+        CHECK(method == GG_COAP_METHOD_PUT && GG_CoapMessage_GetPayloadSize(msg) == OPAQUE_PUT_SIZE);
+        uint8_t expect[OPAQUE_PUT_SIZE]; build_opaque(opaque_start + 1, OPAQUE_PUT_SIZE, expect);
+        CHECK(!memcmp(expect, GG_CoapMessage_GetPayload(msg), OPAQUE_PUT_SIZE));
+        self->acks++;
+        return GG_CoapEndpoint_CreateResponse(endpoint, msg, GG_COAP_MESSAGE_CODE_CHANGED, NULL, 0, NULL, 0, result);
     }
     if (o1.value.string.length == 13 && !memcmp(o1.value.string.chars, "ack-synthetic", 13)) {
         CHECK(method == GG_COAP_METHOD_PUT);
@@ -233,6 +257,7 @@ static int run_node(int fd, FILE* log, int bootstrap, pid_t node_child) {
     CHECK(!GG_CoapEndpoint_Create(GG_Loop_GetTimerScheduler(loop), top.sink, top.source, &ep));
     CHECK(!GG_CoapEndpoint_RegisterRequestHandler(ep, "sync/dump", GG_COAP_REQUEST_HANDLER_FLAG_ALLOW_GET, GG_CAST(&node, GG_CoapRequestHandler)));
     CHECK(!GG_CoapEndpoint_RegisterRequestHandler(ep, "sync/ack-synthetic", GG_COAP_REQUEST_HANDLER_FLAG_ALLOW_PUT, GG_CAST(&node, GG_CoapRequestHandler)));
+    CHECK(!GG_CoapEndpoint_RegisterRequestHandler(ep, "sync/response", GG_COAP_REQUEST_HANDLER_FLAG_ALLOW_PUT, GG_CAST(&node, GG_CoapRequestHandler)));
     CHECK(!GG_CoapEndpoint_RegisterRequestHandler(ep, "settings", GG_COAP_REQUEST_HANDLER_FLAG_ALLOW_GET, GG_CAST(&node, GG_CoapRequestHandler)));
     CHECK(!GG_Stack_Start(stack));
 
@@ -242,11 +267,15 @@ static int run_node(int fd, FILE* log, int bootstrap, pid_t node_child) {
         link_pump(&link);
         if (dtls_in_session(stack) && !node.requested && !bootstrap) {
             /* The band tells the phone it wants to sync. */
-            static const uint8_t req[] = { 0x08, 0x01, 0x12, 0x04, 0x08, 0x07, 0x10, 0x01 };
+            static const uint8_t req_plain[] = { 0x08, 0x01, 0x12, 0x04, 0x08, 0x07, 0x10, 0x01 };
+            uint8_t req_event[2 + 14] = { 0x0a, 0x0e };      /* field 1: the 14-character event id */
+            memcpy(req_event + 2, EVENT_ID, 14);
+            const uint8_t* req = opaque_start ? req_event : req_plain;
+            size_t req_size = opaque_start ? sizeof(req_event) : sizeof(req_plain);
             GG_CoapMessageOptionParam o[2] = { opt_path("sync"), opt_path("request") };
             o[0].next = NULL;
             GG_CoapRequestHandle h;
-            CHECK(!GG_CoapEndpoint_SendRequest(ep, GG_COAP_METHOD_POST, o, 2, req, sizeof(req), NULL,
+            CHECK(!GG_CoapEndpoint_SendRequest(ep, GG_COAP_METHOD_POST, o, 2, req, req_size, NULL,
                                                GG_CAST(&node, GG_CoapResponseListener), &h));
             node.requested = 1;
         }
@@ -256,7 +285,7 @@ static int run_node(int fd, FILE* log, int bootstrap, pid_t node_child) {
         usleep(1000);
     }
     CHECK(!node_child);
-    if (!bootstrap) CHECK(node.request_done && node.dumps_served == 2 && node.acks == 1);
+    if (!bootstrap) CHECK(node.request_done && node.dumps_served == (opaque_start ? 1 : 2) && node.acks == 1);
     GG_DataSource_SetDataSink(top.source, NULL); GG_CoapEndpoint_Destroy(ep);
     GG_Stack_Destroy(stack); GG_Loop_Destroy(loop);
     return exit_code;
@@ -291,7 +320,7 @@ static GG_CoapRequestHandlerResult hub_request(GG_CoapRequestHandler* _self, GG_
         GG_CoapMessage** result) {
     (void)responder; (void)metadata; Hub* self = GG_SELF(Hub, GG_CoapRequestHandler);
     CHECK(GG_CoapMessage_GetCode(msg) == GG_COAP_METHOD_POST);
-    CHECK(GG_CoapMessage_GetPayloadSize(msg) == 8);
+    CHECK(GG_CoapMessage_GetPayloadSize(msg) == (opaque_start ? 16u : 8u));
     self->request_seen = 1;
     return GG_CoapEndpoint_CreateResponse(endpoint, msg, GG_COAP_MESSAGE_CODE_CHANGED, NULL, 0, NULL, 0, result);
 }
@@ -313,7 +342,9 @@ static void hub_block(GG_CoapBlockwiseResponseListener* _self, GG_CoapMessageBlo
     CHECK(info->offset == self->body_size && self->body_size + n <= sizeof(self->body));
     memcpy(self->body + self->body_size, GG_CoapMessage_GetPayload(m), n); self->body_size += n;
     if (!info->more) {
-        uint8_t expect[8192]; size_t en = build_dump((unsigned)self->dumps_done + 1, expect);
+        uint8_t expect[8192]; size_t en;
+        if (opaque_start) { en = OPAQUE_DUMP_SIZE; build_opaque(opaque_start, en, expect); }
+        else en = build_dump((unsigned)self->dumps_done + 1, expect);
         CHECK(en == self->body_size && !memcmp(expect, self->body, en));
         self->body_size = 0; self->dumps_done++;
     }
@@ -328,6 +359,23 @@ static void hub_get_dump(GG_CoapEndpoint* ep, Hub* hub, unsigned since) {
         GG_COAP_MESSAGE_OPTION_PARAM_STRING_L(URI_QUERY, q, strlen(q)) };
     CHECK(!GG_CoapEndpoint_SendBlockwiseRequest(ep, GG_COAP_METHOD_GET, o, 3, NULL, BLOCK_SIZE, NULL,
                                                 GG_CAST(hub, GG_CoapBlockwiseResponseListener), NULL));
+}
+
+static void hub_get_dump_opaque(GG_CoapEndpoint* ep, Hub* hub) {
+    GG_CoapMessageOptionParam o[4] = { opt_path("sync"), opt_path("dump"),
+        GG_COAP_MESSAGE_OPTION_PARAM_STRING_L(URI_QUERY, "event=a1b2c3d4e5f607", 20),
+        GG_COAP_MESSAGE_OPTION_PARAM_STRING_L(URI_QUERY, "t=1781524800", 12) };
+    CHECK(!GG_CoapEndpoint_SendBlockwiseRequest(ep, GG_COAP_METHOD_GET, o, 4, NULL, BLOCK_SIZE, NULL,
+                                                GG_CAST(hub, GG_CoapBlockwiseResponseListener), NULL));
+}
+
+static void hub_put_response_opaque(GG_CoapEndpoint* ep, Hub* hub) {
+    uint8_t body[OPAQUE_PUT_SIZE]; build_opaque(opaque_start + 1, OPAQUE_PUT_SIZE, body);
+    /* req deliberately equals the dump's t value; event equals the dump's event */
+    GG_CoapMessageOptionParam o[4] = { opt_path("sync"), opt_path("response"),
+        GG_COAP_MESSAGE_OPTION_PARAM_STRING_L(URI_QUERY, "event=a1b2c3d4e5f607", 20),
+        GG_COAP_MESSAGE_OPTION_PARAM_STRING_L(URI_QUERY, "req=1781524800", 14) };
+    CHECK(!GG_CoapEndpoint_SendRequest(ep, GG_COAP_METHOD_PUT, o, 4, body, sizeof(body), NULL, GG_CAST(hub, GG_CoapResponseListener), NULL));
 }
 
 static int run_hub(int fd, FILE* log, int bootstrap) {
@@ -366,6 +414,10 @@ static int run_hub(int fd, FILE* log, int bootstrap) {
                     CHECK(!GG_CoapEndpoint_SendRequest(ep, GG_COAP_METHOD_GET, o, 1, NULL, 0, NULL, GG_CAST(&hub, GG_CoapResponseListener), NULL));
                     stage = 1;
                 } else if (hub.settings_done && !finished_at) finished_at = step;
+            } else if (opaque_start) {
+                if (stage == 0 && hub.request_seen) { hub_get_dump_opaque(ep, &hub); stage = 1; }
+                else if (stage == 1 && hub.dumps_done == 1) { hub_put_response_opaque(ep, &hub); stage = 2; }
+                else if (stage == 2 && hub.put_done && !finished_at) finished_at = step;
             } else if (stage == 0 && hub.request_seen) {
                 hub_get_dump(ep, &hub, T0); stage = 1;
             } else if (stage == 1 && hub.dumps_done == 1) {
@@ -389,9 +441,10 @@ static int run_hub(int fd, FILE* log, int bootstrap) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 3 || (strcmp(argv[2], "main") && strcmp(argv[2], "bootstrap"))) {
-        fprintf(stderr, "usage: harness <log prefix> main|bootstrap\n"); return 2;
+    if (argc != 3 || (strcmp(argv[2], "main") && strcmp(argv[2], "bootstrap") && strncmp(argv[2], "opaque:", 7))) {
+        fprintf(stderr, "usage: harness <log prefix> main|bootstrap|opaque:<first counter>\n"); return 2;
     }
+    if (!strncmp(argv[2], "opaque:", 7)) opaque_start = (unsigned)atoi(argv[2] + 7);
     int bootstrap = !strcmp(argv[2], "bootstrap");
     alarm(120);
     clock_gettime(CLOCK_MONOTONIC, &base_time);
@@ -410,6 +463,6 @@ int main(int argc, char** argv) {
     FILE* log = fopen(path, "w"); CHECK(log);
     int rc = run_node(sockets[0], log, bootstrap, child);
     fclose(log);
-    if (rc == 0) puts(bootstrap ? "harness: bootstrap session ok" : "harness: main session ok (2 dumps, 1 ack, 1 request)");
+    if (rc == 0) puts(bootstrap ? "harness: bootstrap session ok" : opaque_start ? "harness: opaque session ok (1 dump, 1 response, 1 request)" : "harness: main session ok (2 dumps, 1 ack, 1 request)");
     return rc;
 }

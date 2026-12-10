@@ -8,9 +8,9 @@ Gattlink; `make_pklg.py` wrote their packets as a PacketLogger trace; `sync_capt
 ## Results
 
 ```
-PASS: packetlogger convert parses the synthetic .pklg (362 records, no errors)
+PASS: packetlogger convert parses the synthetic .pklg (416 records, no errors)
 PASS: decoder exits 0 on the synthetic trace
-PASS: three DTLS sessions found on two links (main, then BOOTSTRAP and main again after a reconnect)
+PASS: five DTLS sessions found on two links (main; after a reconnect BOOTSTRAP, main, opaque, opaque)
 PASS: session 1: both Finished messages verified
 PASS: session 1: secondary key slot selected, MD identity, no key ID or identity printed
 PASS: session 1: extended master secret negotiated, cipher TLS_PSK_WITH_AES_128_CCM
@@ -18,6 +18,14 @@ PASS: session 1: no decrypt failures
 PASS: session 2: BOOTSTRAP identity reported and skipped
 PASS: session 3 (after the reconnect): both Finished verified, dumps decoded
 PASS: a dump in a later session is compared with the last dump of an earlier session (250 of 270)
+PASS: opaque bodies: 4 found in 2 kinds, with length, entropy and zlib ratio
+PASS: opaque bodies: entropy above 7 bits/byte and incompressible (zlib ratio above 1.0)
+PASS: opaque header map: per kind bytes 0-5 constant, 6 varies, 7 constant; across kinds 4-5 vary and 6 is a counter
+PASS: opaque length field found: bytes 4..5 big-endian equals length - 6, per kind
+PASS: counter found: header byte 6 increments by 1 per message across dumps and responses, continuing across DTLS sessions
+PASS: PUT /sync/response: event equals the dump's, req differs by key but equals the dump's t value
+PASS: GET /sync/dump: event equals the band's /sync/request field 1 (14 bytes) as raw bytes and ASCII; t is numeric
+PASS: cross-path relations print shapes only (no event/t/req values)
 PASS: session 1: exact methods and paths
 PASS: dumps arrive in Block2 with contiguous numbers 0..N-1 and the expected block count
 PASS: dump requests carry Block2 size 256 and a uint query value (shape only)
@@ -58,7 +66,7 @@ PASS: random bytes: clear error, exit 1
 PASS: unreadable keys: clear error without echoing the input
 ```
 
-48 of 48 assertions passed.
+56 of 56 assertions passed.
 
 ---
 
@@ -68,23 +76,23 @@ Structure only: no payload bytes, keys, key IDs, identities, device addresses or
 
 ## Trace
 
-- Duration: 33.73 s; 1579 records (5 HCI events, 463 ACL sent, 1110 ACL received, 1 other).
-- ATT: 138 writes, 218 notifications. Malformed ACL/L2CAP: 0.
+- Duration: 54.15 s; 1817 records (5 HCI events, 575 ACL sent, 1236 ACL received, 1 other).
+- ATT: 164 writes, 246 notifications. Malformed ACL/L2CAP: 0.
 - Gattlink link found by auto-detected: connection handle 0x0040, phone writes on attribute handle 0x0042, band notifies on 0x0044
 - Gattlink phone→band (link 1): 55 packets (38 data, 15 ack-only, reset requests 1, reset completes 1), 0 retransmissions dropped (0 with a different payload), 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 38 IPv4 datagrams (38 UDP/5684, 0 other).
 - Gattlink band→phone (link 1): 82 packets (72 data, 8 ack-only, reset requests 1, reset completes 1), 0 retransmissions dropped (0 with a different payload), 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 38 IPv4 datagrams (38 UDP/5684, 0 other).
 - Gattlink link found by auto-detected: connection handle 0x0043, phone writes on attribute handle 0x0042, band notifies on 0x0044
-- Gattlink phone→band (link 2): 61 packets (41 data, 16 ack-only, reset requests 2, reset completes 2), 0 retransmissions dropped (0 with a different payload), 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 41 IPv4 datagrams (41 UDP/5684, 0 other).
-- Gattlink band→phone (link 2): 88 packets (75 data, 9 ack-only, reset requests 2, reset completes 2), 0 retransmissions dropped (0 with a different payload), 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 41 IPv4 datagrams (41 UDP/5684, 0 other).
+- Gattlink phone→band (link 2): 87 packets (59 data, 20 ack-only, reset requests 4, reset completes 4), 0 retransmissions dropped (0 with a different payload), 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 55 IPv4 datagrams (55 UDP/5684, 0 other).
+- Gattlink band→phone (link 2): 116 packets (95 data, 13 ack-only, reset requests 4, reset completes 4), 0 retransmissions dropped (0 with a different payload), 0 gaps (0 packets lost), 0 unsynchronized bytes discarded, 55 IPv4 datagrams (55 UDP/5684, 0 other).
 - 1 other connection(s) with ATT traffic carried no usable datagrams.
-- DTLS sessions: 3.
+- DTLS sessions: 5.
 
 ## Gate answers
 
 ### Session 1
 
-- Dump 1: 4282 bytes in 17 blocks, 0.03 s from request to last block (167560 B/s)
-- Dump 2: 4282 bytes in 17 blocks, 0.03 s from request to last block (167659 B/s)
+- Dump 1: 4282 bytes in 17 blocks, 0.03 s from request to last block (159597 B/s)
+- Dump 2: 4282 bytes in 17 blocks, 0.03 s from request to last block (166433 B/s)
 - After dump 1, phone→band writes: PUT /sync/ack-synthetic (8 B) → 2.04 Changed
 - After dump 2: no phone→band PUT/POST/DELETE within 60 s
 - Dump 2 vs dump 1: bodies differ; f2: 250 of 270 elements also in the previous dump (93%), 20 new, previous had 270; longest aligned run 250 (elements 0..249 here are 20..269 before)
@@ -92,16 +100,61 @@ Structure only: no payload bytes, keys, key IDs, identities, device addresses or
 
 ### Session 3
 
-- Dump 1: 4282 bytes in 17 blocks, 0.03 s from request to last block (168662 B/s)
-- Dump 2: 4282 bytes in 17 blocks, 0.03 s from request to last block (167246 B/s)
+- Dump 1: 4282 bytes in 17 blocks, 0.03 s from request to last block (166272 B/s)
+- Dump 2: 4282 bytes in 17 blocks, 0.03 s from request to last block (163454 B/s)
 - After dump 1, phone→band writes: PUT /sync/ack-synthetic (8 B) → 2.04 Changed
 - After dump 2: no phone→band PUT/POST/DELETE within 60 s
 - Dump 2 vs dump 1: bodies differ; f2: 250 of 270 elements also in the previous dump (93%), 20 new, previous had 270; longest aligned run 250 (elements 0..249 here are 20..269 before)
 - Band `POST /sync/request` at 0.00 s: phone answered 2.04 Changed, latency 0.00 s; phone then asked for: GET /sync/dump (+0.00 s), PUT /sync/ack-synthetic (+0.03 s), GET /sync/dump (+0.03 s)
 
+### Session 4
+
+- Dump 1: 700 bytes in 3 blocks, 0.00 s from request to last block (171527 B/s)
+- After dump 1, phone→band writes: PUT /sync/response (400 B) → 2.04 Changed
+- Band `POST /sync/request` at 0.00 s: phone answered 2.04 Changed, latency 0.00 s; phone then asked for: GET /sync/dump (+0.00 s), PUT /sync/response (+0.01 s)
+
+### Session 5
+
+- Dump 1: 700 bytes in 3 blocks, 0.00 s from request to last block (169779 B/s)
+- After dump 1, phone→band writes: PUT /sync/response (400 B) → 2.04 Changed
+- Band `POST /sync/request` at 0.00 s: phone answered 2.04 Changed, latency 0.00 s; phone then asked for: GET /sync/dump (+0.00 s), PUT /sync/response (+0.01 s)
+
 ### Dumps in different sessions
 
 - Dump 3.1 vs previous dump 1.2 (30 s apart): bodies differ; f2: 250 of 270 elements also in the previous dump (93%), 20 new, previous had 270; longest aligned run 250 (elements 20..269 here are 0..249 before)
+- Dump 4.1 vs previous dump 3.2 (10 s apart): bodies differ (not comparable: at least one is opaque, not protobuf)
+- Dump 5.1 vs previous dump 4.1 (10 s apart): bodies differ (not comparable: at least one is opaque, not protobuf)
+
+### Opaque bodies
+
+- 4 opaque (non-protobuf) bodies in 2 kind(s). Entropy is Shannon bits per byte; zlib ratio is compressed/original size at level 9 (above 1.0 means incompressible).
+  - GET /sync/dump response: 2 bodies, 700..700 B, entropy 7.66..7.66, zlib ratio 1.02..1.02
+    - header map (bytes 0..31): 0-5 constant; 6 varies; 7 constant; 8-31 varies
+    - header field equal to the body length minus a constant: bytes 4..5 BE, length - 6
+  - PUT /sync/response request: 2 bodies, 400..400 B, entropy 7.37..7.46, zlib ratio 1.03..1.03
+    - header map (bytes 0..31): 0-5 constant; 6 varies; 7 constant; 8-31 varies
+    - header field equal to the body length minus a constant: bytes 4..5 BE, length - 6
+  - header map across all kinds (bytes 0..31): 0-3 constant; 4-5 varies; 6 counter +1; 7 constant; 8-31 varies
+- Counter: header bytes 6..6 (1 byte, big-endian) increments by 1 per message across 4 dump and response bodies in trace order, continuing across DTLS sessions.
+
+### Cross-path query relations (equal/differs and value shapes only)
+
+- GET /sync/dump #1 (session 1): query since: decimal, 10 chars
+- GET /sync/dump #2 (session 1): query since: decimal, 10 chars
+- GET /sync/dump #3 (session 3): query since: decimal, 10 chars
+- GET /sync/dump #4 (session 3): query since: decimal, 10 chars
+- GET /sync/dump #5 (session 4): query event: hex, 14 chars, t: decimal, 10 chars
+  - event vs most recent band POST /sync/request field 1 (14 bytes): equal as raw bytes, ASCII text
+  - t looks numeric (decimal, 10 chars)
+- PUT /sync/response #1 (session 4): query event: hex, 14 chars, req: decimal, 10 chars
+  - event vs most recent GET /sync/dump: equal; equal to the same key in 0 of 4 earlier dump(s)
+  - req vs most recent GET /sync/dump: absent in the dump query; equal to the same key in 0 of 4 earlier dump(s); equals the dump's t value
+- GET /sync/dump #6 (session 5): query event: hex, 14 chars, t: decimal, 10 chars
+  - event vs most recent band POST /sync/request field 1 (14 bytes): equal as raw bytes, ASCII text
+  - t looks numeric (decimal, 10 chars)
+- PUT /sync/response #2 (session 5): query event: hex, 14 chars, req: decimal, 10 chars
+  - event vs most recent GET /sync/dump: equal; equal to the same key in 1 of 5 earlier dump(s)
+  - req vs most recent GET /sync/dump: absent in the dump query; equal to the same key in 0 of 5 earlier dump(s); equals the dump's t value
 
 ## Session 1
 
@@ -265,4 +318,132 @@ f2 varint x1 (1 B)
 - 0.00 s `POST /sync/request`, request 8 B; phone answered 2.04 Changed in 0.00 s, 0 B
   - request structure: f1 varint x1 (1 B) / f2 len x1 len 4, message x1 / f1 varint x1 (1 B) / f2 varint x1 (1 B)
   - phone requested next within 10 s: GET `/sync/dump` (+0.00 s), PUT `/sync/ack-synthetic` (+0.03 s), GET `/sync/dump` (+0.03 s)
+
+## Session 4
+
+- Starts at 42.73 s into the trace; lasts 0.01 s.
+- PSK identity: MD (key slot: secondary).
+- Cipher suite 0xC0A4; extended master secret negotiated; HelloVerifyRequest not used.
+- Finished: band verified, phone verified.
+- Handshake took 0.00 s (first ClientHello to the band's Finished).
+- Records: band→phone ApplicationData x5, band→phone ChangeCipherSpec x1, band→phone Handshake x3, phone→band ApplicationData x5, phone→band ChangeCipherSpec x1, phone→band Handshake x3.
+- Decrypt failures (bad tag, never output): band→phone 0, phone→band 0; duplicate records skipped: 0; undecryptable: 0.
+- CoAP messages decoded: 10 (10 application-data records; 0 not CoAP). Duplicate CoAP messages skipped: 0.
+
+### Session 4 exchanges
+
+| t (s) | from | request | path | query | request options | req B | response | response options | resp B | latency (s) | blocks |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0.00 | band→phone | CON POST | `/sync/request` | - | - | 16 | ACK 2.04 Changed | - | 0 | 0.00 | - |
+| 0.00 | phone→band | CON GET | `/sync/dump` | event=<hex, 14 chars>, t=<uint, 10 digits> | Block2 num=0 M=0 size=256 | 0 | ACK 2.05 Content | ETag(2 B), Block2 num=0 M=1 size=256 | 256 | 0.00 | response 3 blocks (num 0..2), 700 B total, 0.00 s, gaps 0.00..0.00 s |
+| 0.01 | phone→band | CON PUT | `/sync/response` | event=<hex, 14 chars>, req=<uint, 10 digits> | - | 400 | ACK 2.04 Changed | - | 0 | 0.00 | - |
+
+### Session 4 protobuf structure (field numbers, wire types, counts, lengths; no values)
+
+**band→phone POST /sync/request request**, 16 B
+
+```
+f1 len x1 len 14, bytes x1
+```
+
+**phone→band GET /sync/dump response**, 700 B (3 blocks)
+
+```
+opaque body: 700 B, entropy 7.66 bits/byte, zlib ratio 1.02
+```
+
+**phone→band PUT /sync/response request**, 400 B
+
+```
+opaque body: 400 B, entropy 7.46 bits/byte, zlib ratio 1.03
+```
+
+### Session 4 relations (no values)
+
+**Repeated requests to the same path**
+
+- No path was requested more than once.
+
+**Write bodies vs the most recent `/sync/dump` response**
+
+- band→phone POST `/sync/request` at 0.00 s (16 B): 0 match(es) among 1 qualifying leaf value(s).
+- phone→band PUT `/sync/response` at 0.01 s (400 B): 0 match(es) among 0 qualifying leaf value(s).
+
+**Consecutive `/sync/dump` bodies**
+
+- 1 complete dump(s): nothing to compare.
+
+**Timestamp-like values** (varint/fixed within 2 years of the message time as Unix seconds or ms; minutes relative to the message time, negative = in the past)
+
+- None found.
+
+**Band-initiated requests**
+
+- 0.00 s `POST /sync/request`, request 16 B; phone answered 2.04 Changed in 0.00 s, 0 B
+  - request structure: f1 len x1 len 14, bytes x1
+  - phone requested next within 10 s: GET `/sync/dump` (+0.00 s), PUT `/sync/response` (+0.01 s)
+
+## Session 5
+
+- Starts at 52.95 s into the trace; lasts 0.01 s.
+- PSK identity: MD (key slot: secondary).
+- Cipher suite 0xC0A4; extended master secret negotiated; HelloVerifyRequest not used.
+- Finished: band verified, phone verified.
+- Handshake took 0.00 s (first ClientHello to the band's Finished).
+- Records: band→phone ApplicationData x5, band→phone ChangeCipherSpec x1, band→phone Handshake x3, phone→band ApplicationData x5, phone→band ChangeCipherSpec x1, phone→band Handshake x3.
+- Decrypt failures (bad tag, never output): band→phone 0, phone→band 0; duplicate records skipped: 0; undecryptable: 0.
+- CoAP messages decoded: 10 (10 application-data records; 0 not CoAP). Duplicate CoAP messages skipped: 0.
+
+### Session 5 exchanges
+
+| t (s) | from | request | path | query | request options | req B | response | response options | resp B | latency (s) | blocks |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0.00 | band→phone | CON POST | `/sync/request` | - | - | 16 | ACK 2.04 Changed | - | 0 | 0.00 | - |
+| 0.00 | phone→band | CON GET | `/sync/dump` | event=<hex, 14 chars>, t=<uint, 10 digits> | Block2 num=0 M=0 size=256 | 0 | ACK 2.05 Content | ETag(2 B), Block2 num=0 M=1 size=256 | 256 | 0.00 | response 3 blocks (num 0..2), 700 B total, 0.00 s, gaps 0.00..0.00 s |
+| 0.01 | phone→band | CON PUT | `/sync/response` | event=<hex, 14 chars>, req=<uint, 10 digits> | - | 400 | ACK 2.04 Changed | - | 0 | 0.00 | - |
+
+### Session 5 protobuf structure (field numbers, wire types, counts, lengths; no values)
+
+**band→phone POST /sync/request request**, 16 B
+
+```
+f1 len x1 len 14, bytes x1
+```
+
+**phone→band GET /sync/dump response**, 700 B (3 blocks)
+
+```
+opaque body: 700 B, entropy 7.66 bits/byte, zlib ratio 1.02
+```
+
+**phone→band PUT /sync/response request**, 400 B
+
+```
+opaque body: 400 B, entropy 7.37 bits/byte, zlib ratio 1.03
+```
+
+### Session 5 relations (no values)
+
+**Repeated requests to the same path**
+
+- No path was requested more than once.
+
+**Write bodies vs the most recent `/sync/dump` response**
+
+- band→phone POST `/sync/request` at 0.00 s (16 B): 0 match(es) among 1 qualifying leaf value(s).
+- phone→band PUT `/sync/response` at 0.01 s (400 B): 0 match(es) among 0 qualifying leaf value(s).
+
+**Consecutive `/sync/dump` bodies**
+
+- 1 complete dump(s): nothing to compare.
+
+**Timestamp-like values** (varint/fixed within 2 years of the message time as Unix seconds or ms; minutes relative to the message time, negative = in the past)
+
+- None found.
+
+**Band-initiated requests**
+
+- 0.00 s `POST /sync/request`, request 16 B; phone answered 2.04 Changed in 0.00 s, 0 B
+  - request structure: f1 len x1 len 14, bytes x1
+  - phone requested next within 10 s: GET `/sync/dump` (+0.00 s), PUT `/sync/response` (+0.01 s)
 

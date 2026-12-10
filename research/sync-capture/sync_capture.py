@@ -39,11 +39,13 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import struct
 import subprocess
 import sys
+import zlib
 from collections import Counter, defaultdict
 
 try:
@@ -1169,6 +1171,246 @@ def top_elements(data):
     return by_fn
 
 
+def entropy(data):
+    n = len(data)
+    return -sum(c / n * math.log2(c / n) for c in Counter(data).values()) if n else 0.0
+
+
+def opaque_stats(data):
+    return len(data), entropy(data), len(zlib.compress(data, 9)) / max(1, len(data))
+
+
+def is_opaque(b):
+    return bool(b.data) and b.complete and pb_parse(b.data) is None
+
+
+def charset_class(v):
+    if re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", v):
+        return "UUID"
+    if v.isdigit():
+        return "decimal"
+    if re.fullmatch(r"[0-9a-fA-F]+", v):
+        return "hex"
+    if re.fullmatch(r"[A-Za-z0-9_\-]+={0,2}", v):
+        return "base64url"
+    if re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", v):
+        return "base64"
+    return "other text"
+
+
+def shape(v):
+    return f"{charset_class(v)}, {len(v)} chars"
+
+
+def counter_candidates(datas):
+    """Header fields (1/2/4 bytes, BE/LE, offsets 0..31) that grow by exactly 1 from each body to the next."""
+    found = []
+    if len(datas) < 2:
+        return found
+    for width in (1, 2, 4):
+        for order in ("big", "little"):
+            if width == 1 and order == "little":
+                continue
+            for off in range(0, 32 - width + 1):
+                if any(len(d) < off + width for d in datas):
+                    continue
+                vals = [int.from_bytes(d[off:off + width], order) for d in datas]
+                if all(b - a == 1 for a, b in zip(vals, vals[1:])):
+                    found.append((off, width, order))
+    covered = []
+    out = []
+    for off, width, order in sorted(found, key=lambda x: x[1]):      # narrower first; drop wider ones that contain one
+        if any(off <= o and o + w <= off + width for o, w, _ in covered):
+            continue
+        covered.append((off, width, order))
+        out.append((off, width, order))
+    return out
+
+
+def header_map(datas):
+    """One character per byte position 0..31: C constant, v varies, # counter (+1 per body), . absent."""
+    if not datas:
+        return []
+    chars = []
+    for pos in range(32):
+        col = [d[pos] for d in datas if len(d) > pos]
+        if len(col) < len(datas):
+            chars.append(".")
+        elif len(datas) > 1 and all(b - a == 1 for a, b in zip(col, col[1:])):
+            chars.append("#")
+        elif len(set(col)) == 1:
+            chars.append("C" if len(datas) > 1 else "?")
+        else:
+            chars.append("v")
+    return chars
+
+
+def render_map(chars):
+    out, i = [], 0
+    names = {"C": "constant", "v": "varies", "#": "counter +1", ".": "absent in some body", "?": "(one body: unknown)"}
+    while i < len(chars):
+        j = i
+        while j + 1 < len(chars) and chars[j + 1] == chars[i]:
+            j += 1
+        out.append((f"{i}" if i == j else f"{i}-{j}") + f" {names[chars[i]]}")
+        i = j + 1
+    return "; ".join(out)
+
+
+def length_fields(datas):
+    """Header fields equal to the body length minus one small constant shared by every body of the kind."""
+    out = []
+    for width in (2, 4):
+        for order in ("big", "little"):
+            for off in range(0, 32 - width + 1):
+                consts = set()
+                for d in datas:
+                    if len(d) < off + width:
+                        consts.add(None)
+                        break
+                    c = len(d) - int.from_bytes(d[off:off + width], order)
+                    consts.add(c if 0 <= c <= 16 else None)
+                if len(consts) == 1 and None not in consts:
+                    out.append((off, width, order, consts.pop()))
+    return out
+
+
+def opaque_findings(sessions, analyses):
+    items = []                                   # (t, session index, kind, data, counts toward the counter search)
+    for sess, an in zip(sessions, analyses):
+        for b in an["bodies"]:
+            if not is_opaque(b):
+                continue
+            ex = b.ex
+            kind = f"{ex.method} {ex.path} {b.role}"
+            counter = (b.role == "response" and ex.path == "/sync/dump" and ex.method == "GET") or \
+                      (b.role == "request" and ex.path == "/sync/response" and ex.method in ("PUT", "POST"))
+            items.append((b.t_start, sess.index, kind, b.data, counter))
+    items.sort(key=lambda x: x[0])
+    L = []
+    if not items:
+        return ["- No opaque (non-protobuf) bodies."]
+    kinds = defaultdict(list)
+    for it in items:
+        kinds[it[2]].append(it)
+    L.append(f"- {len(items)} opaque (non-protobuf) bodies in {len(kinds)} kind(s). Entropy is Shannon bits per byte; zlib ratio is compressed/original size at level 9 (above 1.0 means incompressible).")
+    for kind, its in sorted(kinds.items()):
+        st = [opaque_stats(i[3]) for i in its]
+        L.append(f"  - {kind}: {len(its)} bodies, {min(x[0] for x in st)}..{max(x[0] for x in st)} B, entropy {min(x[1] for x in st):.2f}..{max(x[1] for x in st):.2f}, "
+                 f"zlib ratio {min(x[2] for x in st):.2f}..{max(x[2] for x in st):.2f}")
+        L.append(f"    - header map (bytes 0..31): {render_map(header_map([i[3] for i in its]))}")
+        lf = length_fields([i[3] for i in its])
+        L.append("    - header field equal to the body length minus a constant: " +
+                 (", ".join(f"bytes {o}..{o + w - 1} {order[0].upper()}E{' (1 body only)' if len(its) == 1 else ''}, length - {c}" for o, w, order, c in lf[:6]) or "none"))
+    if len(kinds) > 1:
+        L.append(f"  - header map across all kinds (bytes 0..31): {render_map(header_map([i[3] for i in items]))}")
+    cnt = [i for i in items if i[4]]
+    if len(cnt) >= 2:
+        cands = counter_candidates([i[3] for i in cnt])
+        spans = len({i[1] for i in cnt}) > 1
+        kinds_in = sorted({i[2].split(" ", 2)[1] for i in cnt})
+        if cands:
+            for off, width, order in cands:
+                L.append(f"- Counter: header bytes {off}..{off + width - 1} ({width} byte{'s' if width > 1 else ''}, {order}-endian) "
+                         f"increments by 1 per message across {len(cnt)} dump and response bodies in trace order"
+                         + (", continuing across DTLS sessions" if spans else "") + ".")
+        else:
+            L.append(f"- No header field in bytes 0..31 increments by exactly 1 across the {len(cnt)} opaque /sync/dump and /sync/response bodies in trace order.")
+    else:
+        L.append(f"- Counter search needs at least 2 opaque /sync/dump or /sync/response bodies; found {len(cnt)}.")
+    return L
+
+
+def field1_bytes(ex):
+    fields = pb_parse(ex.req["payload"]) if ex.req["payload"] else None
+    if not fields:
+        return None
+    for fn, wt, val, _ in fields:
+        if fn == 1 and wt == 2:
+            return val
+    return None
+
+
+def event_matches(field, value):
+    forms = []
+    vb = value.encode("utf-8", "replace")
+    if field == vb:
+        forms.append("raw bytes")
+    try:
+        if field.decode("ascii").lower() == value.lower():
+            forms.append("ASCII text")
+    except UnicodeDecodeError:
+        pass
+    if field.hex() == value.lower():
+        forms.append("hex text")
+    for name, fn in (("base64 text", base64.b64decode), ("base64url text", base64.urlsafe_b64decode)):
+        try:
+            if fn(value + "=" * (-len(value) % 4)) == field:
+                forms.append(name)
+        except Exception:
+            pass
+    try:
+        if bytes.fromhex(value) == field:
+            forms.append("hex-decoded bytes")
+    except ValueError:
+        pass
+    return forms
+
+
+def cross_path_findings(sessions, analyses):
+    ex_all = []
+    for sess, an in zip(sessions, analyses):
+        for ex in logical(an["exchanges"]):
+            ex_all.append((ex.t, sess.index, ex))
+    ex_all.sort(key=lambda x: x[0])
+    L = []
+    dumps, requests = [], []
+    n_put = n_dump = 0
+    for t, si, ex in ex_all:
+        qs = {k: v for k, v, _ in ex.queries}
+        if ex.path == "/sync/request" and ex.dir == BAND and ex.method == "POST":
+            requests.append(ex)
+        elif ex.path == "/sync/dump" and ex.method == "GET":
+            n_dump += 1
+            label = f"GET /sync/dump #{n_dump} (session {si})"
+            parts = [f"{k}: {shape(v)}" for k, v in qs.items()]
+            L.append(f"- {label}: query " + (", ".join(parts) or "none"))
+            if "event" in qs:
+                prior = [r for r in requests if r.t < ex.t]
+                if not prior:
+                    L.append("  - event vs band POST /sync/request field 1: no earlier request")
+                else:
+                    f1 = field1_bytes(prior[-1])
+                    if f1 is None:
+                        L.append("  - event vs band POST /sync/request field 1: the request has no field 1 length-delimited value")
+                    else:
+                        forms = event_matches(f1, qs["event"])
+                        L.append(f"  - event vs most recent band POST /sync/request field 1 ({len(f1)} bytes): " +
+                                 (("equal as " + ", ".join(forms)) if forms else "differs (raw bytes, ASCII, hex text and base64 text all checked)"))
+            if "t" in qs:
+                L.append(f"  - t looks {'numeric' if qs['t'].isdigit() else 'non-numeric'} ({shape(qs['t'])})")
+            dumps.append((ex, qs))
+        elif ex.path == "/sync/response" and ex.method in ("PUT", "POST"):
+            n_put += 1
+            label = f"{ex.method} /sync/response #{n_put} (session {si})"
+            L.append(f"- {label}: query " + (", ".join(f"{k}: {shape(v)}" for k, v in qs.items()) or "none"))
+            prior = [d for d in dumps if d[0].t < ex.t]
+            if not prior:
+                L.append("  - no earlier GET /sync/dump to compare with")
+                continue
+            last_ex, last_q = prior[-1]
+            for k, v in qs.items():
+                if k in last_q:
+                    rel = "equal" if last_q[k] == v else "differs"
+                else:
+                    rel = "absent in the dump query"
+                earlier = [i for i, (_, q) in enumerate(prior[:-1], 1) if q.get(k) == v]
+                cross = [k2 for k2, v2 in last_q.items() if k2 != k and v2 == v]
+                L.append(f"  - {k} vs most recent GET /sync/dump: {rel}; equal to the same key in {len(earlier)} of {len(prior) - 1} earlier dump(s)" +
+                         (f"; equals the dump's {', '.join(cross)} value" if cross else ""))
+    return L or ["- No /sync/dump, /sync/response or /sync/request exchanges."]
+
+
 def make_report(att, links, notes, unused, sessions, garbage, args):
     L = []
     w = L.append
@@ -1222,6 +1464,16 @@ def make_report(att, links, notes, unused, sessions, garbage, args):
     w("## Gate answers")
     w("")
     gate_answers(w, sessions, analyses, att, all_dumps)
+    w("### Opaque bodies")
+    w("")
+    for line in opaque_findings(sessions, analyses):
+        w(line)
+    w("")
+    w("### Cross-path query relations (equal/differs and value shapes only)")
+    w("")
+    for line in cross_path_findings(sessions, analyses):
+        w(line)
+    w("")
 
     for sess, an in zip(sessions, analyses):
         session_section(w, sess, an, att, all_dumps)
@@ -1311,7 +1563,7 @@ def overlap_summary(cur, prev):
         return "bodies are byte-identical"
     a, b = top_elements(cur), top_elements(prev)
     if not a or not b:
-        return "bodies differ (no repeated length-delimited elements to compare)"
+        return "bodies differ (not comparable: at least one is opaque, not protobuf)"
     parts = []
     for fn in sorted(a):
         ea, eb = a[fn], b.get(fn, [])
@@ -1440,6 +1692,9 @@ def structures(w, sess, an, att):
         ex = b.ex
         who = f"{ARROW[ex.dir]} {ex.method} {ex.path} {b.role}"
         lines = structure(b.data)
+        if lines and lines[0].startswith("(not protobuf"):
+            n_, ent, ratio = opaque_stats(b.data)
+            lines = [f"opaque body: {n_} B, entropy {ent:.2f} bits/byte, zlib ratio {ratio:.2f}"]
         e = seen.setdefault((who, tuple(lines)), [0, b, []])
         e[0] += 1
         if SHOW_HASHES and len(b.data) >= 64:

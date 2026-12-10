@@ -15,7 +15,7 @@ The trace holds:
   - an unrelated second connection with noise, including garbage on the same attribute handles
   - synthetic HCI connection events carrying fake device addresses, for the leak scan
 
-usage: make_pklg.py --main PREFIX --bootstrap PREFIX --main2 PREFIX --out FILE [--discovery] [--lossy]
+usage: make_pklg.py --main PREFIX --bootstrap PREFIX --main2 PREFIX --opaque P1 P2 --out FILE [--discovery] [--lossy]
 """
 import argparse
 import random
@@ -98,6 +98,7 @@ def main():
     ap.add_argument("--main", required=True)
     ap.add_argument("--bootstrap", required=True)
     ap.add_argument("--main2", required=True, help="a second normal session, after the BOOTSTRAP one")
+    ap.add_argument("--opaque", nargs=2, metavar="PREFIX", required=True, help="two opaque-body sessions (harness scenario opaque:N), after the second main session")
     ap.add_argument("--out", required=True)
     ap.add_argument("--lossy", action="store_true",
                     help="resend every 7th Gattlink data packet right after the original and drop the 45th band->phone data packet")
@@ -151,7 +152,9 @@ def main():
     w.le_connection(end_main + 4_000_000, CONN_AIR2, FAKE_ADDR_AIR)
     end_boot = place(args.bootstrap, end_main + 20_000_000, conn=CONN_AIR2)
     end_main2 = place(args.main2, end_boot + 10_000_000, conn=CONN_AIR2)
-    w.disconnect(end_main2 + 1_000_000, CONN_AIR2)
+    end_op1 = place(args.opaque[0], end_main2 + 10_000_000, conn=CONN_AIR2)
+    end_op2 = place(args.opaque[1], end_op1 + 10_000_000, conn=CONN_AIR2)
+    w.disconnect(end_op2 + 1_000_000, CONN_AIR2)
     w.save(args.out)
 
 

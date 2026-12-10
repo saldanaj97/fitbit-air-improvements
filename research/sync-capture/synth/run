@@ -10,14 +10,17 @@ trap 'rm -rf "$work"' EXIT
 
 "$here/build.sh"
 
-# Three harness runs: a normal session, a BOOTSTRAP-identity session, and a second normal session.
+# Harness runs: a normal session, a BOOTSTRAP-identity session, a second normal session, and two
+# sessions with opaque (non-protobuf) bodies whose header carries a counter (1,2 then 3,4).
 "$here/.build/harness" "$work/main" main
 "$here/.build/harness" "$work/boot" bootstrap
 "$here/.build/harness" "$work/main2" main
+"$here/.build/harness" "$work/op1" opaque:1
+"$here/.build/harness" "$work/op2" opaque:3
 
-python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --main2 "$work/main2" --out "$work/synth.pklg"
-python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --main2 "$work/main2" --out "$work/synth-disc.pklg" --discovery
-python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --main2 "$work/main2" --out "$work/synth-lossy.pklg" --lossy
+python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --main2 "$work/main2" --opaque "$work/op1" "$work/op2" --out "$work/synth.pklg"
+python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --main2 "$work/main2" --opaque "$work/op1" "$work/op2" --out "$work/synth-disc.pklg" --discovery
+python3 -I "$here/make_pklg.py" --main "$work/main" --bootstrap "$work/boot" --main2 "$work/main2" --opaque "$work/op1" "$work/op2" --out "$work/synth-lossy.pklg" --lossy
 
 # Independent check that the .pklg writer matches Apple's format: PacketLogger must parse it.
 packetlogger=/Applications/PacketLogger.app/Contents/Resources/packetlogger

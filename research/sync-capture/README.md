@@ -67,6 +67,15 @@ Capturing the trace itself (PacketLogger, iOS Bluetooth logging profile) is not 
 - **Protobuf structure** per distinct body: field number, wire type, count, length min/max,
   varint encoded size, nesting up to depth 4 when a length-delimited field parses cleanly. No values.
   `--body-hashes` adds a truncated SHA-256 for bodies of 64 bytes or more (off by default).
+- **Opaque bodies** (anything that is not protobuf): length, Shannon entropy (bits/byte), zlib
+  ratio, a header map for bytes 0..31 per kind and across kinds (constant, varies, or a counter),
+  header fields equal to the body length minus a small constant, and a counter search over all
+  `/sync/dump` responses and `/sync/response` requests in trace order (1, 2 and 4 byte fields, both
+  endiannesses, across DTLS sessions). No byte values.
+- **Cross-path query relations**: for each `PUT /sync/response`, whether each query value equals
+  the same key (or another key) of the most recent and earlier `GET /sync/dump`; for each dump,
+  whether `event` equals field 1 of the most recent band `POST /sync/request` as raw bytes, ASCII,
+  hex text or base64 text, and whether `t` is numeric. Equal/differs and value shapes only.
 - **Relations**: query/ETag/body comparisons between repeated requests (equal, greater, less);
   PUT/POST leaf values that equal a leaf of the most recent dump, as field paths; per-element
   SHA-256 overlap between consecutive dumps; timestamp-like values as field paths with minutes
@@ -84,7 +93,8 @@ Capturing the trace itself (PacketLogger, iOS Bluetooth logging profile) is not 
    `PUT sync/ack-synthetic`, and POSTs `sync/request`; and a DTLS-server "phone" with a key
    resolver for two synthetic keys that fetches the dump, PUTs an ack carrying the last record's
    timestamp, and fetches a second dump that overlaps the first by 250 of 270 records. A second
-   run uses the `BOOTSTRAP` identity and a third repeats the first;
+   run uses the `BOOTSTRAP` identity and a third repeats the first; two more serve opaque (non-protobuf)
+   bodies with a header counter and `event`/`t`/`req` queries;
 3. writes the packets as a `.pklg` (`make_pklg.py`), ACL-fragmented to 27 bytes: the first run on
    one connection, the other two after a disconnect and reconnect (a second connection handle),
    plus an unrelated noisy connection, fake device addresses in the connection events, and

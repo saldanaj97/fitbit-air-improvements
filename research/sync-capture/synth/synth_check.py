@@ -91,8 +91,8 @@ def main():
         sys.exit(1)
 
     # sessions
-    check("three DTLS sessions found on two links (main, then BOOTSTRAP and main again after a reconnect)",
-          "- DTLS sessions: 3." in report and "connection handle 0x0043, phone writes on attribute handle 0x0042, band notifies on 0x0044" in report)
+    check("five DTLS sessions found on two links (main; after a reconnect BOOTSTRAP, main, opaque, opaque)",
+          "- DTLS sessions: 5." in report and "connection handle 0x0043, phone writes on attribute handle 0x0042, band notifies on 0x0044" in report)
     s1 = section(report, "## Session 1")
     s2 = section(report, "## Session 2")
     s3 = section(report, "## Session 3")
@@ -111,6 +111,34 @@ def main():
     cross = section(report, "### Dumps in different sessions")
     check("a dump in a later session is compared with the last dump of an earlier session (250 of 270)",
           "Dump 3.1 vs previous dump 1.2" in cross and "f2: 250 of 270 elements" in cross and "20 new" in cross, cross[:200])
+
+    # opaque bodies and the counter (sessions 4 and 5: dump counter 1, response 2, then dump 3, response 4)
+    gate_text = section(report, "## Gate answers")
+    opq = section(report, "### Opaque bodies")
+    check("opaque bodies: 4 found in 2 kinds, with length, entropy and zlib ratio",
+          "4 opaque (non-protobuf) bodies in 2 kind(s)" in opq and "GET /sync/dump response: 2 bodies, 700..700 B" in opq
+          and "PUT /sync/response request: 2 bodies, 400..400 B" in opq)
+    ents = [float(x) for x in re.findall(r"entropy ([0-9.]+)\.\.", opq)]
+    ratios = [float(x) for x in re.findall(r"zlib ratio ([0-9.]+)\.\.", opq)]
+    check("opaque bodies: entropy above 7 bits/byte and incompressible (zlib ratio above 1.0)",
+          len(ents) == 2 and all(e > 7.0 for e in ents) and all(r > 1.0 for r in ratios), f"{ents} {ratios}")
+    check("opaque header map: per kind bytes 0-5 constant, 6 varies, 7 constant; across kinds 4-5 vary and 6 is a counter",
+          opq.count("header map (bytes 0..31): 0-5 constant; 6 varies; 7 constant; 8-31 varies") == 2
+          and "across all kinds (bytes 0..31): 0-3 constant; 4-5 varies; 6 counter +1; 7 constant; 8-31 varies" in opq)
+    check("opaque length field found: bytes 4..5 big-endian equals length - 6, per kind",
+          opq.count("bytes 4..5 BE, length - 6") == 2)
+    check("counter found: header byte 6 increments by 1 per message across dumps and responses, continuing across DTLS sessions",
+          "Counter: header bytes 6..6 (1 byte, big-endian) increments by 1 per message across 4 dump and response bodies in trace order, continuing across DTLS sessions." in opq
+          and "Counter: header bytes 6..6" in gate_text, opq[-400:])
+    xp = section(report, "### Cross-path query relations (equal/differs and value shapes only)")
+    check("PUT /sync/response: event equals the dump's, req differs by key but equals the dump's t value",
+          "event vs most recent GET /sync/dump: equal" in xp and "req vs most recent GET /sync/dump: absent in the dump query" in xp
+          and "equals the dump's t value" in xp)
+    check("GET /sync/dump: event equals the band's /sync/request field 1 (14 bytes) as raw bytes and ASCII; t is numeric",
+          "field 1 (14 bytes): equal as raw bytes, ASCII text" in xp and "t looks numeric (decimal, 10 chars)" in xp
+          and "event: hex, 14 chars" in xp, xp[:600])
+    check("cross-path relations print shapes only (no event/t/req values)",
+          "a1b2c3d4e5f607" not in report and "1781524800" not in report)
 
     # exchanges: exact methods and paths
     table = section(report, "### Session 1 exchanges")
@@ -215,7 +243,7 @@ def main():
     check("a wrong key fails the Finished check (FAILED for both sides), counts tag failures and decodes no CoAP",
           rc6 == 0 and "Finished: band FAILED, phone FAILED" in s6 and "CoAP messages decoded: 0" in s6
           and re.search(r"band→phone [1-9][0-9]*, phone→band [1-9]", s6) is not None)
-    check("a wrong key never produces plaintext structure", "/sync/dump" not in rep6)
+    check("a wrong key never produces plaintext structure", "GET /sync/dump #" not in rep6 and "phone→band GET /sync/dump" not in rep6)
 
     # lost and repeated Gattlink packets
     rcl, repl, errl = decode(os.path.join(work, "synth-lossy.pklg"), keys)
