@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Decodes a PacketLogger trace of Google Health syncing a Fitbit Air and prints a structure-only
+# report of the CoAP traffic (no payload bytes, keys, identities, addresses or absolute times).
+#
+# Usage: research/sync-capture/decode <trace.pklg> [--out report.md] [--plaintext-dir DIR]
+#                                     [--conn HANDLE] [--tx-handle HANDLE] [--rx-handle HANDLE]
+#
+# The band keys come from 1Password through a pipe straight into the Python process's stdin. They
+# are never on a command line, never written to disk and never printed; the decoder also scans
+# the finished report for them and refuses to output it if one appears. See README.md.
+set -euo pipefail
+umask 077
+
+[[ $# -ge 1 ]] || { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+here="$(cd "$(dirname "$0")" && pwd)"
+item="Ferry - Fitbit Air DTLS keys"
+vault="Agents"
+cryptography="cryptography==51.0.1"
+
+set +e
+op-sa item get "$item" --vault "$vault" --format json 2>/dev/null |
+  uv run --no-project --with "$cryptography" python -I "$here/sync_capture.py" --keys-stdin "$@"
+status=("${PIPESTATUS[@]}")
+set -e
+
+if [[ "${status[0]}" -ne 0 ]]; then
+  echo "Could not read the band keys from 1Password ($vault / $item)." >&2
+  exit 1
+fi
+exit "${status[1]}"
