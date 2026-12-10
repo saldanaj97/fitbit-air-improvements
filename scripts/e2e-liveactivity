@@ -59,62 +59,13 @@ tap() {
   axe tap "$@" --wait-timeout 10 --udid "$udid" >/dev/null
 }
 
-for run in $(seq 1 "$runs"); do
-  echo "Run $run of $runs"
-  # A missing log is fine only before Ferry has ever logged; otherwise old events could match.
-  if copy_log; then
-    before="$(last_event_date)"
-  elif [[ "$run" -eq 1 ]]; then
-    # No log to compare with: count only events from now on (Apple reference-date seconds,
-    # with 5 s of slack for clock skew), so an older "Session finished" cannot match.
-    echo "  no connection log yet"
-    before=$(($(date +%s) - 978307200 - 5))
-  else
-    echo "Could not copy the connection log from the phone." >&2
-    exit 1
-  fi
-
-  xcrun devicectl device process launch --device "$udid" --terminate-existing "$bundle" >/dev/null
-  tap --label Log --element-type Button
-  tap --label "Live activity"
-  tap --id readLiveActivity
-  echo "  session started; waiting for it to finish"
-
-  finished=""
-  for _ in $(seq 1 14); do
-    sleep 5
-    copy_log || continue
-    if grep -q "Session finished:" <<<"$(events_after "$before")"; then
-      finished=yes
-      break
-    fi
-  done
-
-  if [[ ! -f "$work/log.json" ]] && ! copy_log; then
-    echo "Could not copy the connection log from the phone after run $run." >&2
-    exit 1
-  fi
-  events_after "$before" >"$work/run-$run.txt"
-  cp "$work/log.json" "$work/log-$run.json"
-  if [[ -z "$finished" ]]; then
-    echo "  no \"Session finished\" event after 70 s" | tee -a "$work/run-$run.txt"
-  fi
-  grep "Session finished:" "$work/run-$run.txt" | sed 's/^/  /' || true
-
-  if [[ "$run" -lt "$runs" ]]; then
-    echo "  waiting $gap s before the next run"
-    sleep "$gap"
-  fi
-done
-
-# Opens Google Health so a person can check that it still syncs after Ferry's sessions.
-xcrun devicectl device process launch --device "$udid" "$google_health" >/dev/null || true
-
-mkdir -p "$(dirname "$artifact")"
-# The keys come through a pipe from 1Password and stay inside this Python process.
-# shellcheck disable=SC2016 # Python source, not shell.
-op-sa item get "Ferry - Fitbit Air DTLS keys" --vault Agents --format json |
-  python3 -I -c '
+# Writes the artifact from runs 1..$1 after a leak scan of every copied log; fails on a leak.
+write_artifact() {
+  mkdir -p "$(dirname "$artifact")"
+  # The keys come through a pipe from 1Password and stay inside this Python process.
+  # shellcheck disable=SC2016 # Python source, not shell.
+  op-sa item get "Ferry - Fitbit Air DTLS keys" --vault Agents --format json |
+    python3 -I -c '
 import base64, json, pathlib, re, sys
 
 work, artifact, runs = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3])
@@ -179,6 +130,85 @@ artifact.write_text(text)
 print(f"Leak scan clean. Wrote {artifact}")
 for run, finished, _, _ in summary:
     print(f"  run {run}: {finished}")
-' "$work" "$artifact" "$runs"
+  ' "$work" "$artifact" "$1"
+}
+
+# Stops the runs when a session broke a safety rule: a request other than GET, or, once
+# Ferry touched the channel, no completed handoff or no band traffic after it.
+check_run() {
+  local file="$work/run-$1.txt"
+  if grep -Eq "(PUT|POST|DELETE) /" "$file"; then
+    echo "STOP: run $1 logged a request other than GET." >&2
+    return 1
+  fi
+  if grep -q "Handshake attempt" "$file"; then
+    if ! grep -q "Handoff finished:" "$file"; then
+      echo "STOP: run $1 used the channel but did not finish the handoff." >&2
+      return 1
+    fi
+    if ! grep -Eq "After the handoff: [1-9][0-9]* notifications" "$file"; then
+      echo "STOP: run $1 saw no band traffic after the handoff (Google Health did not resume)." >&2
+      return 1
+    fi
+  fi
+}
+
+for run in $(seq 1 "$runs"); do
+  echo "Run $run of $runs"
+  # A missing log is fine only before Ferry has ever logged; otherwise old events could match.
+  if copy_log; then
+    before="$(last_event_date)"
+  elif [[ "$run" -eq 1 ]]; then
+    # No log to compare with: count only events from now on (Apple reference-date seconds,
+    # with 5 s of slack for clock skew), so an older "Session finished" cannot match.
+    echo "  no connection log yet"
+    before=$(($(date +%s) - 978307200 - 5))
+  else
+    echo "Could not copy the connection log from the phone." >&2
+    exit 1
+  fi
+
+  xcrun devicectl device process launch --device "$udid" --terminate-existing "$bundle" >/dev/null
+  tap --label Log --element-type Button
+  tap --label "Live activity"
+  tap --id readLiveActivity
+  echo "  session started; waiting for it to finish"
+
+  finished=""
+  for _ in $(seq 1 14); do
+    sleep 5
+    copy_log || continue
+    if grep -q "Session finished:" <<<"$(events_after "$before")"; then
+      finished=yes
+      break
+    fi
+  done
+
+  if [[ ! -f "$work/log.json" ]] && ! copy_log; then
+    echo "Could not copy the connection log from the phone after run $run." >&2
+    exit 1
+  fi
+  events_after "$before" >"$work/run-$run.txt"
+  cp "$work/log.json" "$work/log-$run.json"
+  if [[ -z "$finished" ]]; then
+    echo "  no \"Session finished\" event after 70 s" | tee -a "$work/run-$run.txt"
+  fi
+  grep "Session finished:" "$work/run-$run.txt" | sed 's/^/  /' || true
+
+  write_artifact "$run" || exit 1
+  if ! check_run "$run"; then
+    echo "Stopped after run $run of $runs. Partial artifact: $artifact" >&2
+    exit 1
+  fi
+
+  if [[ "$run" -lt "$runs" ]]; then
+    echo "  waiting $gap s before the next run"
+    sleep "$gap"
+  fi
+done
+
+# Opens Google Health so a person can check that it still syncs after Ferry's sessions.
+xcrun devicectl device process launch --device "$udid" "$google_health" >/dev/null || true
+
 
 echo "Google Health is open on the phone. Confirm it syncs, then note the result in the PR."
