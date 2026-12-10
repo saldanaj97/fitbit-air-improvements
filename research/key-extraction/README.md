@@ -30,6 +30,10 @@ sends anything to the band.
 Not committed (gitignored): `.venv/`, `.mitm-confdir/` (the CA), `captures/`
 (keys and status). The recovered keys are secrets and must never be committed.
 
+The 2026-12-10 keys are stored in 1Password: vault **Agents**, item
+**Ferry - Fitbit Air DTLS keys** (fields `primaryKey`, `primaryKeyId`,
+`secondaryKey`, `secondaryKeyId`, `capturedAt`). Agents read them with `op-sa`.
+
 ## Quick start (machine-only)
 
 ```
