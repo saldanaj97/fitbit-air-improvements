@@ -56,6 +56,7 @@ extension BandSession {
         identity = nil
         matchedSlot = nil
         let mtu = UInt16(clamping: min(peripheral.maximumWriteValueLength(for: .withoutResponse), 512))
+        let context = Unmanaged.passRetained(self)
         let created = keys.ids.withUnsafeBufferPointer { ids in
             keys.keys.withUnsafeBufferPointer { bytes in
                 ferry_link_create(
@@ -64,16 +65,18 @@ extension BandSession {
                     ids.baseAddress,
                     bytes.baseAddress,
                     Self.callbacks,
-                    Unmanaged.passUnretained(self).toOpaque()
+                    context.toOpaque()
                 )
             }
         }
         guard let created else {
+            context.release()
             log("Could not create the Golden Gate stack")
             endSession(.failed("Could not create the Golden Gate stack"))
             return
         }
         link = created
+        linkContext = context
         linkMode = FERRY_LINK_MODE_SESSION
         touchedChannel = true
         log("Handshake attempt \(attempt) (MTU \(mtu))")
@@ -82,11 +85,12 @@ extension BandSession {
             endSession(.failed("Golden Gate stack did not start (\(result))"))
             return
         }
-        pump()
+        // Scheduled before the pump: if the pump moves the session on, `enter` cancels this.
         scheduleStep(after: limits.handshake) { session in
             session.log("Handshake timed out")
             session.handshakeFailed()
         }
+        pump()
     }
 
     func handshakeFailed() {
@@ -112,8 +116,8 @@ extension BandSession {
             return
         }
         log("GET /liveactivity sent")
-        pump()
         scheduleStep(after: limits.request) { $0.endSession(.failed("No answer to GET /liveactivity")) }
+        pump()
     }
 
     func received(code: Int32, payload: Data?) {
@@ -131,10 +135,8 @@ extension BandSession {
             let fields = LiveActivity.Field.allCases.map { field in
                 "\(field.name) \(decoded[field] == nil ? "absent" : decoded.isPlausible(field) ? "ok" : "out-of-range")"
             }
+            // Only presence and range checks are logged; the values are health data and stay on screen.
             log("Live activity fields: \(fields.joined(separator: ", "))")
-            let values = LiveActivity.Field.allCases
-                .compactMap { field in decoded[field].map { "\(field.name)=\($0)" } }
-            log("Live activity values: \(values.joined(separator: " "))")
             endSession(.read)
         } catch {
             log("Live activity did not decode (\(payload.count) bytes): \(error)")
@@ -176,27 +178,30 @@ extension BandSession {
         outgoing.removeAll()
         guard let peripheral else { return }
         let mtu = UInt16(clamping: min(peripheral.maximumWriteValueLength(for: .withoutResponse), 512))
+        let context = Unmanaged.passRetained(self)
         guard let created = ferry_link_create(
             mtu,
             FERRY_LINK_MODE_REFUSE,
             nil,
             nil,
             Self.callbacks,
-            Unmanaged.passUnretained(self).toOpaque()
+            context.toOpaque()
         )
         else {
+            context.release()
             completeHandoff("could not create the handoff stack")
             return
         }
         link = created
+        linkContext = context
         linkMode = FERRY_LINK_MODE_REFUSE
         log("Handoff started")
         guard ferry_link_start(created) == 0 else {
             completeHandoff("handoff stack did not start")
             return
         }
-        pump()
         scheduleStep(after: limits.handoff) { $0.completeHandoff("deadline") }
+        pump()
     }
 
     func completeHandoff(_ outcome: String) {

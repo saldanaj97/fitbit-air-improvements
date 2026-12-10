@@ -4,6 +4,9 @@
 #
 # Usage: scripts/load-band-keys <device UDID>
 #
+# Install a Debug build first: only Debug builds import (and then delete) the file. A Release
+# build would leave it in the app's Caches folder.
+#
 # The keys never appear on a command line or in this script's output: 1Password's JSON goes
 # through a pipe into jq, and jq writes a private temp file that is removed on exit.
 set -euo pipefail

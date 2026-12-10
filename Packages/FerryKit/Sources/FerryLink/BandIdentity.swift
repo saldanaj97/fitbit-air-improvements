@@ -11,6 +11,7 @@ public struct BandIdentity: Equatable, Sendable {
         guard bytes.count == 20, let text = String(bytes: bytes, encoding: .ascii) else { return nil }
         let parts = text.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0] == "MD", parts[1].count == 8, parts[2].count == 8,
+              parts[1].allSatisfy(\.isHexDigit), parts[2].allSatisfy(\.isHexDigit),
               let keyID = UInt32(parts[1], radix: 16), let expiry = UInt32(parts[2], radix: 16)
         else { return nil }
         self.keyID = keyID

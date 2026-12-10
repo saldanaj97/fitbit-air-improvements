@@ -52,7 +52,6 @@ public struct LiveActivity: Equatable, Sendable {
         case truncated
         case malformedVarint
         case unsupportedWireType(Int)
-        case wrongWireType(field: Int)
     }
 
     /// Decoded values by field; fields the band did not send are absent.
@@ -66,7 +65,11 @@ public struct LiveActivity: Equatable, Sendable {
             let number = Int(tag >> 3)
             let wireType = Int(tag & 7)
             if let field = Field(rawValue: number) {
-                guard wireType == 0 else { throw DecodeError.wrongWireType(field: number) }
+                guard wireType == 0 else {
+                    // A schema change; keep the other fields rather than failing the snapshot.
+                    try reader.skip(wireType: wireType)
+                    continue
+                }
                 // int32 and enum fields; negative int32 values are sign-extended to 64 bits.
                 values[field] = try Int64(Int32(truncatingIfNeeded: reader.varint()))
             } else {

@@ -60,7 +60,7 @@ extension BandSession {
     }
 
     func flushOutgoing() {
-        guard let peripheral, let toBand else { return }
+        guard link != nil, let peripheral, let toBand else { return }
         while !outgoing.isEmpty, peripheral.canSendWriteWithoutResponse {
             peripheral.writeValue(outgoing.removeFirst(), for: toBand, type: .withoutResponse)
         }
@@ -146,7 +146,10 @@ extension BandSession {
         workTask?.cancel()
         workTask = nil
         linkEvents.removeAll()
+        outgoing.removeAll()
         if let link { ferry_link_destroy(link) }
         link = nil
+        linkContext?.release()
+        linkContext = nil
     }
 }

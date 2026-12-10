@@ -11,8 +11,8 @@ extension BandSession: CBCentralManagerDelegate {
             if state == .poweredOn {
                 findBand()
             } else if state != .unknown, state != .resetting {
-                log("Bluetooth unavailable")
-                finish(.failed("Bluetooth unavailable"))
+                log(phase == .handoff ? "Bluetooth unavailable; handoff cut short" : "Bluetooth unavailable")
+                finish(pendingOutcome ?? .failed("Bluetooth unavailable"))
             }
         }
     }
@@ -57,7 +57,7 @@ extension BandSession: CBCentralManagerDelegate {
         MainActor.assumeIsolated {
             guard peripheral == self.peripheral, isRunning else { return }
             // The link is gone, so there is no channel to hand back.
-            log("Band disconnected during the session")
+            log(phase == .handoff ? "Band disconnected; handoff cut short" : "Band disconnected during the session")
             finish(pendingOutcome ?? .failed("Band disconnected"))
         }
     }
@@ -129,10 +129,19 @@ extension BandSession: CBPeripheralDelegate {
             guard peripheral == self.peripheral else { return }
             recordTraffic(value.count)
             guard let link else { return }
-            _ = value.withUnsafeBytes { buffer in
+            let result = value.withUnsafeBytes { buffer in
                 ferry_link_receive(link, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
             }
             pump()
+            if result != 0 {
+                // Gattlink is sequenced, so a dropped packet ends this attempt.
+                log("Golden Gate dropped \(value.count) bytes from the band (\(result))")
+                switch phase {
+                case .handshake: handshakeFailed()
+                case .reading: endSession(.failed("Golden Gate dropped data from the band"))
+                default: break
+                }
+            }
         }
     }
 

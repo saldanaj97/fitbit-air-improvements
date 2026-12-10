@@ -69,6 +69,8 @@ public final class BandSession: NSObject {
     @ObservationIgnored var fromBand: CBCharacteristic?
     @ObservationIgnored var keys: BandKeys?
     @ObservationIgnored var link: OpaquePointer?
+    /// Keeps the session alive while Golden Gate holds a pointer to it (released in `destroyLink`).
+    @ObservationIgnored var linkContext: Unmanaged<BandSession>?
     @ObservationIgnored var linkMode: FerryLinkMode = FERRY_LINK_MODE_SESSION
     @ObservationIgnored var linkEvents: [LinkEvent] = []
     @ObservationIgnored var outgoing: [Data] = []
@@ -121,6 +123,7 @@ public final class BandSession: NSObject {
         log("Live activity session started")
         capTask = Task { [weak self, limits] in
             try? await Task.sleep(for: limits.session)
+            guard !Task.isCancelled else { return }
             self?.sessionLimitReached()
         }
         if let central {
