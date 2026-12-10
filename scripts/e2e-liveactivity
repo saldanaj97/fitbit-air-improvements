@@ -65,8 +65,10 @@ for run in $(seq 1 "$runs"); do
   if copy_log; then
     before="$(last_event_date)"
   elif [[ "$run" -eq 1 ]]; then
-    echo "  no connection log yet; counting every event as this run's"
-    before=0
+    # No log to compare with: count only events from now on (Apple reference-date seconds,
+    # with 5 s of slack for clock skew), so an older "Session finished" cannot match.
+    echo "  no connection log yet"
+    before=$(($(date +%s) - 978307200 - 5))
   else
     echo "Could not copy the connection log from the phone." >&2
     exit 1
@@ -88,6 +90,10 @@ for run in $(seq 1 "$runs"); do
     fi
   done
 
+  if [[ ! -f "$work/log.json" ]] && ! copy_log; then
+    echo "Could not copy the connection log from the phone after run $run." >&2
+    exit 1
+  fi
   events_after "$before" >"$work/run-$run.txt"
   cp "$work/log.json" "$work/log-$run.json"
   if [[ -z "$finished" ]]; then
@@ -133,8 +139,11 @@ for raw in keys:
 for key_id in key_ids:
     needles |= {str(key_id), f"{key_id:08x}", f"{key_id:08X}"}
 
+# Decimal needles must not touch other digits, so a key ID never matches inside a log date.
+patterns = [re.compile(("(?<![0-9])" + re.escape(n) + "(?![0-9])") if n.isdigit() else re.escape(n)) for n in needles]
+
 def leaks(text):
-    return sum(1 for needle in needles if needle in text)
+    return sum(1 for pattern in patterns if pattern.search(text))
 
 intro = ["# Live activity E2E", ""]
 intro += [

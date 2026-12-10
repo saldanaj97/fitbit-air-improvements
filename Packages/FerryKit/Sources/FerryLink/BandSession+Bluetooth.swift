@@ -133,7 +133,8 @@ extension BandSession: CBPeripheralDelegate {
                 ferry_link_receive(link, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
             }
             pump()
-            if result != 0 {
+            // Skip when the pump already ended this stack.
+            if result != 0, self.link == link {
                 // Gattlink is sequenced, so a dropped packet ends this attempt.
                 log("Golden Gate dropped \(value.count) bytes from the band (\(result))")
                 switch phase {
