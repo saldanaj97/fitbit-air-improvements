@@ -214,6 +214,13 @@ Labels: **first-hand** means confirmed by the survey above; **third-party** mean
 - **Events.** Event IDs are four packed ASCII bytes: `rset`, `bsnc`, `cgps`, `ping`, `aofl`, `wrs+`/`wrs-` (wrist on/off). No tap event is exported.
   - **Conflict:** fitbit_air received WRS_ON/WRS_OFF matching a physical removal and replacement of the band. Pebble's Air "has only ever sent `rset`".
 - **Battery source.** fitbit_air reads `/md/606` over BOOTSTRAP. Pebble reads `/device/info` field 13 with device keys. These may be the same resource under two path names; this is unconfirmed.
+- **First-hand: Ferry's own DTLS session on iOS (2026-12-10).** Three runs of `scripts/e2e-liveactivity` on the iPhone 15 Pro, with Google Health installed and connected. The redacted log is in `docs/e2e/2026-12-10-liveactivity.md`.
+  - The extracted keys work. In 2 of 3 runs the band offered `MD-<keyId>-<expiry>` matching the **primary** key, and the DTLS session (Ferry as server, TLS_PSK_WITH_AES_128_CCM) was up about 1.5 s after Gattlink started.
+  - The expiry field was `0x6B492768` in both runs. Read as Unix seconds it is 2027-01-14, 35 days after the keys were captured; the unit is still an inference.
+  - GET `/liveactivity` answered 2.05 in about 0.4 s, with all ten fields present and in range.
+  - Write-without-response MTU was 244.
+  - The handoff worked every time. The refuse-all handshake led to a Gattlink reset about 0.4 to 1.8 s after the handoff started (`reset_observed`), and the band kept sending 12 to 69 notifications (646 to 7879 bytes) in the next 15 s while Ferry stayed silent. The channel was busy again, which suggests Google Health resumed; its own sync is confirmed separately in its app.
+  - **The band sometimes offers BOOTSTRAP instead.** In run 3, 90 s after run 2's handoff, the band sent the 9-byte BOOTSTRAP identity on both attempts, 1.5 s apart, so Golden Gate refused it (`-10601`, unknown identity) and the run ended without a read. fitbit_air reports the same switch: after a refused identity the Air falls back to BOOTSTRAP. Its documented recovery is another refusal. How long the band stays on BOOTSTRAP, and whether Google Health brings it back to MD, is open.
 
 ## What Google Health already writes to Apple Health
 

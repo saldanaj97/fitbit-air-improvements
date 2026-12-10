@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Re-creates the vendored Golden Gate and Mbed TLS sources in GoldenGateCore from pinned,
+# verified upstream sources. Fetches public source only; never reads keys or touches Bluetooth.
+# Usage: scripts/vendor-golden-gate
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+GG_REVISION=b8a6f2552e12aaf92c1549dc88a41c9b7e73f1aa
+MBEDTLS_VERSION=3.6.7
+MBEDTLS_SHA256=a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
+MBEDTLS_URL="https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2"
+
+target=Packages/FerryKit/Sources/GoldenGateCore
+vendor="$target/vendor"
+patch_file="$target/patches/golden-gate-nip-cleanup.patch"
+
+# The Golden Gate subset Ferry builds: Gattlink, NIP IPv4/UDP, DTLS over Mbed TLS, CoAP,
+# the generic loop and the Apple/POSIX/stdc ports. Matches medpar/pebble's CMake option set.
+GG_FILES=(
+    LICENSE NOTICE
+    xp/annotations/gg_annotations.h
+    xp/coap/gg_coap.c xp/coap/gg_coap.h xp/coap/gg_coap_blockwise.c xp/coap/gg_coap_blockwise.h
+    xp/coap/gg_coap_endpoint.c xp/coap/gg_coap_endpoint.h xp/coap/gg_coap_filters.c
+    xp/coap/gg_coap_filters.h xp/coap/gg_coap_helper.h xp/coap/gg_coap_message.c
+    xp/coap/gg_coap_message.h xp/coap/handlers/gg_coap_helloworld_handler.h
+    xp/coap/handlers/gg_coap_splitter.h
+    xp/common/gg_bitstream.c xp/common/gg_bitstream.h xp/common/gg_buffer.c xp/common/gg_buffer.h
+    xp/common/gg_common.c xp/common/gg_common.h xp/common/gg_crc32.c xp/common/gg_crc32.h
+    xp/common/gg_event_dispatcher.c xp/common/gg_event_dispatcher.h xp/common/gg_events.c
+    xp/common/gg_events.h xp/common/gg_inspect.c xp/common/gg_inspect.h xp/common/gg_io.c
+    xp/common/gg_io.h xp/common/gg_lists.h xp/common/gg_logging.c xp/common/gg_logging.h
+    xp/common/gg_memory.c xp/common/gg_memory.h xp/common/gg_port.h xp/common/gg_queues.h
+    xp/common/gg_results.h xp/common/gg_ring_buffer.c xp/common/gg_ring_buffer.h
+    xp/common/gg_strings.c xp/common/gg_strings.h xp/common/gg_system.h xp/common/gg_threads.c
+    xp/common/gg_threads.h xp/common/gg_timer.c xp/common/gg_timer.h xp/common/gg_types.c
+    xp/common/gg_types.h xp/common/gg_utils.c xp/common/gg_utils.h xp/common/gg_version.c
+    xp/common/gg_version.h
+    xp/common/ports/apple/gg_apple_autorelease.m xp/common/ports/apple/gg_apple_semaphore.c
+    xp/common/ports/apple/gg_apple_time.c xp/common/ports/null/gg_null_log_config.c
+    xp/common/ports/posix/gg_posix_mutex.c xp/common/ports/posix/gg_posix_shared_queue.c
+    xp/common/ports/posix/gg_posix_threads.c xp/common/ports/stdc/gg_stdc_console.c
+    xp/common/ports/stdc/gg_stdc_environment.c xp/common/ports/stdc/gg_stdc_memory.c
+    xp/gattlink/gg_gattlink.c xp/gattlink/gg_gattlink.h xp/gattlink/gg_gattlink_generic_client.c
+    xp/gattlink/gg_gattlink_generic_client.h
+    xp/loop/extensions/gg_loop_fd.h xp/loop/gg_loop.c xp/loop/gg_loop.h xp/loop/gg_loop_base.c
+    xp/loop/gg_loop_base.h xp/loop/ports/generic/gg_generic_loop.c
+    xp/mbedtls/configs/gg_dtls_default_config_v3.h
+    xp/module/gg_module.c xp/module/gg_module.h
+    xp/nip/gg_nip.c xp/nip/gg_nip.h
+    xp/protocols/gg_ipv4_protocol.c xp/protocols/gg_ipv4_protocol.h xp/protocols/gg_protocols.c
+    xp/protocols/gg_protocols.h
+    xp/sockets/gg_sockets.c xp/sockets/gg_sockets.h xp/sockets/ports/bsd/gg_bsd_sockets.h
+    xp/sockets/ports/lwip/gg_lwip_sockets.h xp/sockets/ports/nip/gg_nip_sockets.c
+    xp/sockets/ports/nip/gg_nip_sockets.h
+    xp/stack_builder/gg_stack_builder.c xp/stack_builder/gg_stack_builder.h
+    xp/stack_builder/gg_stack_builder_base.h xp/stack_builder/ports/nip/gg_nip_stack_builder.c
+    xp/tls/gg_tls.c xp/tls/gg_tls.h xp/tls/ports/mbedtls/gg_mbedtls_tls.c
+    xp/tls/ports/mbedtls/gg_mbedtls_tls.h
+    xp/utils/gg_activity_data_monitor.c xp/utils/gg_activity_data_monitor.h xp/utils/gg_async_pipe.c
+    xp/utils/gg_async_pipe.h xp/utils/gg_blaster_data_source.c xp/utils/gg_blaster_data_source.h
+    xp/utils/gg_coap_event_emitter.c xp/utils/gg_coap_event_emitter.h xp/utils/gg_data_probe.c
+    xp/utils/gg_data_probe.h xp/utils/gg_memory_data_sink.c xp/utils/gg_memory_data_sink.h
+    xp/utils/gg_memory_data_source.c xp/utils/gg_memory_data_source.h xp/utils/gg_perf_data_sink.c
+    xp/utils/gg_perf_data_sink.h xp/utils/gg_print_data_sink.c xp/utils/gg_print_data_sink.h
+)
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+echo "==> Golden Gate ${GG_REVISION}"
+git init -q "$work/golden-gate"
+git -C "$work/golden-gate" remote add origin https://github.com/Google-Health-API/golden-gate.git
+git -C "$work/golden-gate" fetch -q --depth 1 origin "$GG_REVISION"
+git -C "$work/golden-gate" checkout -q --detach FETCH_HEAD
+[[ "$(git -C "$work/golden-gate" rev-parse HEAD)" == "$GG_REVISION" ]] || { echo "Golden Gate revision mismatch" >&2; exit 1; }
+
+echo "==> Mbed TLS ${MBEDTLS_VERSION}"
+curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "$MBEDTLS_URL" --output "$work/mbedtls.tar.bz2"
+[[ "$(shasum -a 256 "$work/mbedtls.tar.bz2" | cut -d ' ' -f 1)" == "$MBEDTLS_SHA256" ]] || { echo "Mbed TLS checksum mismatch" >&2; exit 1; }
+tar -xjf "$work/mbedtls.tar.bz2" -C "$work"
+mb="$work/mbedtls-${MBEDTLS_VERSION}"
+
+echo "==> Copying into $vendor"
+rm -rf "$vendor"
+mkdir -p "$vendor/golden-gate" "$vendor/mbedtls"
+for file in "${GG_FILES[@]}"; do
+    mkdir -p "$vendor/golden-gate/$(dirname "$file")"
+    cp "$work/golden-gate/$file" "$vendor/golden-gate/$file"
+done
+
+# gg_version_info.h is generated by Golden Gate's CMake; fill in the same template here.
+sed -e "s/@GG_GIT_COMMIT_HASH@/${GG_REVISION:0:7}/" -e 's/@GG_GIT_BRANCH_NAME@/vendored/' \
+    -e 's/@GG_GIT_COMMIT_COUNT@/0/' \
+    "$work/golden-gate/xp/common/gg_version_info.h.in" > "$vendor/golden-gate/xp/common/gg_version_info.h"
+
+# Frees the NIP interface wrapper on stack teardown (from medpar/pebble, Apache-2.0).
+patch --quiet -p1 -d "$vendor/golden-gate" < "$patch_file"
+
+cp "$mb/LICENSE" "$vendor/mbedtls/LICENSE"
+mkdir -p "$vendor/mbedtls/include" "$vendor/mbedtls/library"
+cp -R "$mb/include/mbedtls" "$mb/include/psa" "$vendor/mbedtls/include/"
+cp "$mb"/library/*.c "$mb"/library/*.h "$vendor/mbedtls/library/"
+# BSD sockets are not used; Golden Gate brings its own IP stack.
+rm "$vendor/mbedtls/library/net_sockets.c"
+
+echo "Vendored $(find "$vendor" -name '*.[cm]' | wc -l | tr -d ' ') source files into $vendor."
