@@ -11,10 +11,11 @@ sends anything to the band.
 
 ## Status
 
-- **Built and verified (machine-only, no phone):** patched mitmproxy env + CA.
-- **Pending (needs iPhone):** Phases 1–5 in `RUNBOOK.md` — trust CA, pinning
-  check, extract, verify, clean up.
-- **Not started:** decoding `/sync/dump` into usable data once keys exist.
+- **Done 2026-12-10:** Phases 1–5 on an iPhone 15 Pro, Google Health 5.14.1.
+  No pinning; two 16-byte keys recovered; phone and Mac cleaned up. See
+  `docs/research-notes.md` ("Where the per-device keys come from").
+- **Not yet:** proving the keys in a DTLS handshake with the band, and decoding
+  `/sync/dump`.
 
 ## Files
 
@@ -28,6 +29,10 @@ sends anything to the band.
 
 Not committed (gitignored): `.venv/`, `.mitm-confdir/` (the CA), `captures/`
 (keys and status). The recovered keys are secrets and must never be committed.
+
+The 2026-12-10 keys are stored in 1Password: vault **Agents**, item
+**Ferry - Fitbit Air DTLS keys** (fields `primaryKey`, `primaryKeyId`,
+`secondaryKey`, `secondaryKeyId`, `capturedAt`). Agents read them with `op-sa`.
 
 ## Quick start (machine-only)
 

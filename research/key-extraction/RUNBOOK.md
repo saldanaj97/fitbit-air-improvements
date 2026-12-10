@@ -27,6 +27,33 @@ All of the above is gitignored. Verify the patch any time with:
 
 ---
 
+## Network notes (from the 2026-12-10 run)
+
+That run worked end to end (Google Health 5.14.1, no pinning). These changes to
+the steps below were needed:
+
+- **VPN exit node bypasses the proxy.** With Tailscale using an exit node on the
+  iPhone, the Wi-Fi proxy is ignored and nothing reaches mitmdump. Turn the exit
+  node off for the session (Tailscale app → Exit Node → Disable) and back on in
+  cleanup. Tailscale itself can stay connected.
+- **Untrusted or open Wi-Fi.** Don't listen on the LAN. Bind mitmdump to the
+  Mac's Tailscale address (`--listen-host $(tailscale ip -4)`) and use that
+  address as the iPhone's proxy server.
+- **Scope Phase 1.** Before the CA is trusted, add
+  `--set 'allow_hosts=^mitm\.it(:80)?$'` so other apps pass through untouched
+  instead of failing TLS.
+- **Safari won't load `http://mitm.it`.** It upgrades to HTTPS and shows the real
+  site, and with HTTPS-Only on, plain HTTP links fail. Serve only the public
+  certificate from a localhost server and publish it inside the tailnet with
+  `tailscale serve --bg --https=8443 http://127.0.0.1:<port>`, then open
+  `https://<mac>.<tailnet>.ts.net:8443/<file>.cer` on the iPhone. Run
+  `tailscale serve --https=8443 off` afterwards. Never serve `.mitm-confdir/`
+  itself: it holds the CA's private key.
+- Installing and removing the profile each need the iPhone passcode; the rest
+  can be driven from the Mac (`devicectl`, AXe).
+
+---
+
 ## Phase 1 — Trust the CA on the iPhone
 
 1. On the Mac, find its LAN IP (`ipconfig getifaddr en0`).

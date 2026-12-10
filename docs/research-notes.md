@@ -192,6 +192,12 @@ Labels: **first-hand** means confirmed by the survey above; **third-party** mean
   - Pebble got them only by MITM-proxying the official app's own traffic with a user-installed CA. Its log says the iOS app reaches Google gRPC hosts (`fitbit-pa.googleapis.com`) and needed a patched mitmproxy to handle `grpc-exp`.
   - Sources: fitbit_air research.md ("Credential provisioning confirmation"); Pebble RESEARCH.md.
   - Rotation is unknown. The identity carries an expiry and there are two keys, but no source documents the schedule.
+  - **First-hand: extracted on iOS (2026-12-10).** Pebble's method, reproduced with `research/key-extraction/` on an iPhone 15 Pro running Google Health 5.14.1 (`com.fitbit.FitbitMobile`).
+    - No certificate pinning: through a user-trusted CA, the app's gRPC traffic to `fitbit-pa.googleapis.com` and `fitbitvestibuleshim-pa.googleapis.com` was readable (about 128 calls, no TLS failures), and the `GaiaToFitbitAuthProxyService/HTTPRequest` envelopes decoded.
+    - The device-list read and the key read both returned 200, with exactly one Air on the account. Result: two 16-byte keys with distinct 32-bit key IDs, kept only in the gitignored `captures/` folder.
+    - Not yet proven against the band: no DTLS handshake has been run with them.
+    - The capture saves only `key` and `keyId`, so whether the account response also carries an expiry was not recorded. Key lifetime stays open until a handshake shows the band's `MD-<keyId>-<expiry>` identity.
+    - The app's own screens read from cloud gRPC services such as `TimeSeriesServiceV4`, `SleepServiceV4/ReconcileSleeps` and `ReadinessServiceV4/GetCalibration`. This does not settle whether the band or the cloud computes sleep stages.
 - **Routes the official app uses** (Pebble's decrypted trace): GET `/alarms`, `/device/info`, `/liveactivity`, `/aspen/info`, `/app/outbox`, `/exercise/sessions` and `/sync/dump`, plus sync-related PUTs. Only the route names are public; no payloads are decoded.
 - **liveactivity schema** (fitbit_air research.md; Pebble):
   - Fields: timestamp, steps, distance, calories, elevation, active_minutes, heart_rate, heart_rate_confidence, daily_zone_minutes and weekly_zone_minutes.
