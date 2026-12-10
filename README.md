@@ -50,12 +50,18 @@ Swift 6 (strict concurrency), SwiftUI, Core Bluetooth, and later HealthKit and S
 project.yml              XcodeGen spec (the .xcodeproj is generated, not committed)
 App/                     SwiftUI app target
   Features/LiveHeartRate/
+  Features/LiveActivity/ Debug-only screen for the band's private channel
 Packages/FerryKit/       Local Swift package with the app's logic
   Sources/FerryBLE/      Band discovery, connection, heart-rate parser
   Sources/FerryHealth/   Per-minute averaging, the on-disk write queue and Apple Health sync
+  Sources/GoldenGateCore/ Vendored Golden Gate + Mbed TLS and a read-only C bridge (see THIRD_PARTY.md)
+  Sources/FerryLink/     Band keys, the DTLS session and the /liveactivity decoder
   Tests/
 Configs/                 Shared xcconfig; Local.xcconfig (gitignored) holds your signing team
 scripts/check            All local checks (format, lint, tests, build)
+scripts/vendor-golden-gate  Re-creates the vendored Golden Gate and Mbed TLS sources
+scripts/load-band-keys   Copies the band keys from 1Password into a Debug build on a phone
+scripts/e2e-liveactivity Runs the live activity session on a phone and writes docs/e2e/
 .githooks/pre-push       Runs scripts/check before a push
 docs/                    Research notes
 ```
