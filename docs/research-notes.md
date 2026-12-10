@@ -209,6 +209,24 @@ Labels: **first-hand** means confirmed by the survey above; **third-party** mean
   - **Conflict:** fitbit_air received WRS_ON/WRS_OFF matching a physical removal and replacement of the band. Pebble's Air "has only ever sent `rset`".
 - **Battery source.** fitbit_air reads `/md/606` over BOOTSTRAP. Pebble reads `/device/info` field 13 with device keys. These may be the same resource under two path names; this is unconfirmed.
 
+## What Google Health already writes to Apple Health
+
+### First-hand: Google Health's Apple Health permissions and data (2026-12-10)
+
+Read on the iPhone 15 Pro paired with the band, in Settings → Privacy & Security → Health → Google Health, driven from the Mac with AXe. Read-only: no setting was changed. The Google Health app version was not recorded.
+
+- **Data present** (the "Data from Google Health" list): Heart Rate, Resting Heart Rate, Blood Oxygen, Respiratory Rate, Sleep, Steps, Walking + Running Distance, Active Energy and Workouts, plus one symptom type (omitted).
+  - Sleep is staged: each night has In Bed, Awake, REM, Core and Deep intervals.
+  - Blood Oxygen and Respiratory Rate: one value per night, timestamped at midnight. Not every night has one.
+  - Resting Heart Rate: one value per day, timestamped at midnight.
+- **Allowed to write, but no data:** Body Temperature, Cardio Fitness, Flights Climbed, Workout Routes, Blood Glucose, and the cycle tracking, mindfulness, body measurement, nutrition and other symptom types.
+- **Not written at all:** Heart Rate Variability and Wrist Temperature are not in Google Health's write permissions, and Apple Health holds no data for them from Google Health. With Body Temperature empty, skin temperature does not reach Apple Health either.
+- Ferry can read the present types with HealthKit read permission alone; no band access or keys are involved. The resolution is whatever Google Health syncs: nightly or daily summaries for SpO2, respiratory rate and resting heart rate, not raw samples.
+- **What this means for WHOOP-style metrics** (sleep, recovery, strain):
+  - Sleep stages, SpO2, respiratory rate, resting heart rate, workouts and active energy can come from HealthKit. Sleep performance, efficiency and consistency would be computed by Ferry from the stages.
+  - HRV, which a recovery score needs, and skin temperature cannot. They are now the only reason to get the per-device keys and read the band's private routes.
+  - The Google Health API lists HRV among its data types (see Official, non-BLE alternative), so the cloud API is the other route to it.
+
 ## Open questions
 
 Answers to the four existing questions, from current public evidence:
@@ -218,6 +236,7 @@ Answers to the four existing questions, from current public evidence:
   - `/sync/status` returns 4.01 over BOOTSTRAP (fitbit_air), so any history access needs the per-device keys.
   - No payload schema, paging, or sync-acknowledgement semantics are published.
   - Risk (inference): if a sync acknowledges or deletes data on the band, a third-party sync could take data that Google Health never receives. Pebble deliberately sends no sync acknowledgements or deletions.
+  - Not needed for every type: Google Health already writes staged sleep, SpO2, respiratory rate, resting heart rate and workouts to Apple Health, where Ferry can read them (first-hand, 2026-12-10; see What Google Health already writes to Apple Health). HRV and skin temperature are not written.
 - **How do authentication and pairing work?**
   - Pairing and provisioning are owned by Google Health and a Google account; the account is required to set up the Air (Google Store listing).
   - The session key is a per-device PSK fetched from the account (see Protocol observations).
